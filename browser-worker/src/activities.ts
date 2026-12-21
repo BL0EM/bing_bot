@@ -1,6 +1,9 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { BrowserContext, Locator, Page, Response } from "patchright";
+import { launchDesktopContext } from "./browser.js";
 import type { BatchPlan, DailyProgressSnapshot, WorkerResult } from "./types.js";
-import { log, normalizeOfferTitle, randInt, sleep, withTimeout } from "./utils.js";
+import { isClosedOrCrashError, log, normalizeOfferTitle, randInt, safeCloseContext, sleep, withTimeout } from "./utils.js";
 
 const REWARDS_URL = "https://rewards.bing.com";
 const REWARDS_EARN_URL = "https://rewards.bing.com/earn";
@@ -912,4 +915,466 @@ export async function runActivitiesFlow(
     `[Activities] Done. daily_set=${result.daily_set_done}, keep_earning=${result.keep_earning_done}, ` +
       `vs_done=${result.visual_search_done}, points=${result.points_after}`
   );
+}
+
+const MSN_VI_URL = "https://www.msn.com/vi-vn";
+const BING_HOME_URL = "https://www.bing.com";
+
+export async function readEdgeBrowsingMinutes(page: Page): Promise<number> {
+  const parseMinutesFromDom = async (): Promise<number> => {
+    return await page
+      .evaluate(() => {
+        const clamp = (n: number) => Math.max(0, Math.min(30, Math.trunc(n)));
+        const bodyText = document.body?.innerText || "";
+
+        const directMatch = bodyText.match(/(?:Minutes|Phút)\s*:\s*(\d+)\s*\/\s*30\b/i);
+        if (directMatch) {
+          return clamp(parseInt(directMatch[1], 10));
+        }
+
+        const candidates = Array.from(
+          document.querySelectorAll("div, section, article, mee-rewards-card, [role='region'], [class*='card' i]")
+        );
+        let bestText = "";
+        for (const el of candidates) {
+          const txt = ((el as HTMLElement).innerText || "").trim();
+          if (!txt || txt.length > 800) continue;
+          const lower = txt.toLowerCase();
+          if (
+            lower.includes("edge browsing streak") ||
+            (lower.includes("edge") && lower.includes("browsing") && lower.includes("streak")) ||
+            lower.includes("chuỗi duyệt edge")
+          ) {
+            if (!bestText || txt.length < bestText.length) {
+              bestText = txt;
+            }
+          }
+        }
+
+        if (bestText) {
+          const cardMatch =
+            bestText.match(/(?:Minutes|Phút)\s*:\s*(\d+)\s*\/\s*(\d+)/i) ||
+            bestText.match(/\b(\d+)\s*\/\s*30\b/);
+          if (cardMatch) {
+            return clamp(parseInt(cardMatch[1], 10));
+          }
+          const bl = bestText.toLowerCase();
+          if (bl.includes("completed") || bl.includes("hoàn thành")) {
+            return 30;
+          }
+        }
+
+        const bars = Array.from(document.querySelectorAll('[role="progressbar"]'));
+        for (const bar of bars) {
+          const label = (bar.getAttribute("aria-label") || "").toLowerCase();
+          const vt = (bar.getAttribute("aria-valuetext") || "").toLowerCase();
+          const maxVal = parseFloat(bar.getAttribute("aria-valuemax") || "0");
+          const curVal = parseFloat(bar.getAttribute("aria-valuenow") || "0");
+          if (label.includes("edge") || vt.includes("minute")) {
+            if (maxVal === 30) return clamp(curVal);
+            if ((maxVal > 0 && curVal >= maxVal) || vt === "100%") return 30;
+          }
+        }
+
+        return -1;
+      })
+      .catch(() => -1);
+  };
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await page.goto(REWARDS_DASHBOARD_URL, { waitUntil: "commit", timeout: 20000 });
+      await sleep(2000);
+      await page
+        .waitForSelector('[role="progressbar"], mee-rewards-user-status-item, [class*="card"], #id_rc', {
+          timeout: 12000,
+        })
+        .catch(() => {});
+      await sleep(1500);
+      await dismissPopups(page);
+
+      let mins = await parseMinutesFromDom();
+      if (mins >= 0) return mins;
+
+      await page.mouse.wheel(0, 600).catch(() => {});
+      await sleep(1500);
+      mins = await parseMinutesFromDom();
+      if (mins >= 0) return mins;
+      return -1;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log(`[Edge Browsing] Error reading /dashboard (attempt ${attempt + 1}/2): ${msg}`);
+      if (attempt === 0) {
+        await sleep(1500);
+      }
+    }
+  }
+  return -1;
+}
+
+export async function runEdgeBrowsingSlice(
+  plan: BatchPlan,
+  result: WorkerResult,
+  preloadedMinutes?: number
+): Promise<void> {
+  let initialMinutes = typeof preloadedMinutes === "number" ? preloadedMinutes : -1;
+
+  if (typeof preloadedMinutes !== "number") {
+    let probeCtx: BrowserContext | null = null;
+    try {
+      const launched = await launchDesktopContext(plan.desktop_profile_dir, plan.headless, plan.account);
+      probeCtx = launched.context;
+      initialMinutes = await readEdgeBrowsingMinutes(launched.page);
+      const pts = await extractCurrentPoints(launched.page, result.points_before).catch(() => null);
+      if (pts && pts > 0) {
+        result.points_after = Math.max(result.points_after, pts);
+      }
+    } catch (err) {
+      const msg = `Edge Browsing probe error: ${err instanceof Error ? err.message : String(err)}`;
+      log(`[Edge Browsing] ${msg}`);
+      result.errors.push(msg);
+    } finally {
+      await safeCloseContext(probeCtx, 5000);
+    }
+  }
+
+  if (initialMinutes < 0) {
+    log("[Edge Browsing] 'Edge Browsing Streak' card not found on /dashboard (-1); skipping.");
+    result.edge_browsing_minutes = -1;
+    return;
+  }
+
+  if (initialMinutes >= 30) {
+    log(`[Edge Browsing] Dashboard already at ${initialMinutes}/30 -> marking 30/30 and skipping.`);
+    result.edge_browsing_minutes = 30;
+    result.edge_browsing_done = true;
+    return;
+  }
+
+  const sliceSec = Math.max(30, plan.edge_browsing_slice_sec ?? 360);
+  const totalMs = sliceSec * 1000;
+  log(
+    `[Edge Browsing] Current progress ${initialMinutes}/30 -> launching Desktop Edge (headless=false) for ${sliceSec}s...`
+  );
+
+  let edgeCtx: BrowserContext | null = null;
+  try {
+    await sleep(1000);
+    const launched = await launchDesktopContext(plan.desktop_profile_dir, false, plan.account);
+    edgeCtx = launched.context;
+    const msnPage = launched.page;
+
+    await msnPage.goto(MSN_VI_URL, { waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => {});
+    await sleep(1500);
+    await dismissPopups(msnPage);
+
+    const bingPage = await edgeCtx.newPage();
+    await bingPage.goto(BING_HOME_URL, { waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => {});
+    await sleep(1500);
+    await dismissPopups(bingPage);
+
+    const tabs: Page[] = [msnPage, bingPage];
+    let activeIdx = 1;
+    const startTime = Date.now();
+
+    while (Date.now() - startTime < totalMs) {
+      const elapsedMs = Date.now() - startTime;
+      const remainingMs = totalMs - elapsedMs;
+      if (remainingMs <= 0) break;
+
+      activeIdx = activeIdx === 0 ? 1 : 0;
+      const activeTab = tabs[activeIdx];
+      if (activeTab && !activeTab.isClosed()) {
+        const deltaY = Math.random() < 0.8 ? randInt(220, 620) : -randInt(140, 320);
+        await activeTab.mouse.wheel(0, deltaY).catch(() => {});
+        await activeTab.mouse
+          .move(randInt(200, 900), randInt(180, 560), { steps: randInt(4, 10) })
+          .catch(() => {});
+      }
+
+      const stepMs = Math.min(remainingMs, randInt(25000, 40000));
+      const elapsedSec = Math.round(elapsedMs / 1000);
+      log(
+        `[Edge Browsing] Active browsing ${elapsedSec}s/${sliceSec}s (tab=${activeIdx === 0 ? "msn" : "bing"}, step=${Math.round(stepMs / 1000)}s)`
+      );
+      await sleep(stepMs);
+    }
+
+    const beforeMinutes = initialMinutes;
+    const sliceMinutes = Math.max(1, Math.round(sliceSec / 60));
+    let checkPage: Page | null = null;
+    let finalMinutes: number;
+
+    try {
+      checkPage = !bingPage.isClosed() ? bingPage : !msnPage.isClosed() ? msnPage : await edgeCtx.newPage();
+      const afterMinutes = await readEdgeBrowsingMinutes(checkPage);
+      if (afterMinutes > beforeMinutes) {
+        finalMinutes = Math.min(30, afterMinutes);
+        log(`[Edge Browsing] Dashboard updated: ${finalMinutes}/30 (before=${beforeMinutes}/30).`);
+      } else {
+        finalMinutes = Math.min(30, beforeMinutes + sliceMinutes);
+        log(
+          `[Edge Browsing] Dashboard still reports ${afterMinutes}/30 (before=${beforeMinutes}/30) -> estimating ${finalMinutes}/30.`
+        );
+      }
+    } catch (checkErr) {
+      if (isClosedOrCrashError(checkErr)) {
+        finalMinutes = Math.min(30, beforeMinutes + 5);
+        log(
+          `[Edge Browsing] Context/page already closed after ${sliceSec}s slice -> estimating ${finalMinutes}/30 (before=${beforeMinutes}/30).`
+        );
+      } else {
+        finalMinutes = Math.min(30, beforeMinutes + sliceMinutes);
+        log(
+          `[Edge Browsing] Post-slice progress check error (${
+            checkErr instanceof Error ? checkErr.message : String(checkErr)
+          }) -> estimating ${finalMinutes}/30.`
+        );
+      }
+    }
+
+    result.edge_browsing_minutes = finalMinutes;
+    if (finalMinutes >= 30) {
+      result.edge_browsing_done = true;
+      if (checkPage && !checkPage.isClosed()) {
+        await claimAllAvailableRewards(checkPage).catch(() => {});
+      }
+    }
+    if (checkPage && !checkPage.isClosed()) {
+      const pts = await extractCurrentPoints(checkPage, result.points_before).catch(() => null);
+      if (pts && pts > 0) {
+        result.points_after = Math.max(result.points_after, pts);
+      }
+    }
+  } catch (err) {
+    const msg = `Edge Browsing session error: ${err instanceof Error ? err.message : String(err)}`;
+    log(`[Edge Browsing] ${msg}`);
+    result.errors.push(msg);
+  } finally {
+    await safeCloseContext(edgeCtx, 5000);
+  }
+}
+
+export interface VisualSearchOutcome {
+  vs_done: boolean;
+  vs_ran: boolean;
+  error?: string;
+}
+
+async function readVisualSearchCardState(page: Page): Promise<"done" | "pending" | "unknown"> {
+  return page
+    .evaluate(() => {
+      const bars = Array.from(document.querySelectorAll('[role="progressbar"]'));
+      for (const bar of bars) {
+        const label = (bar.getAttribute("aria-label") || "").toLowerCase();
+        if (label.includes("visual search") || label.includes("trực quan")) {
+          const cur = parseFloat(bar.getAttribute("aria-valuenow") || "0");
+          const max = parseFloat(bar.getAttribute("aria-valuemax") || "0");
+          const vt = (bar.getAttribute("aria-valuetext") || "").trim();
+          if ((max > 0 && cur >= max) || vt === "100%") return "done" as const;
+          return "pending" as const;
+        }
+      }
+      const candidates = Array.from(
+        document.querySelectorAll("a, button, [role='button'], div[class*='card'], section > div")
+      );
+      for (const el of candidates) {
+        const txt = ((el as HTMLElement).innerText || "").trim();
+        const lower = txt.toLowerCase();
+        if (!lower.includes("visual search") && !lower.includes("trực quan")) continue;
+        if (txt.length > 350) continue;
+        if (/\b0\s*\/\s*1\b/.test(txt)) return "pending" as const;
+        if (/\b1\s*\/\s*1\b/.test(txt)) return "done" as const;
+        if (
+          el.querySelector('[aria-label*="complete" i], [aria-label*="done" i], svg[class*="check" i]')
+        ) {
+          return "done" as const;
+        }
+      }
+      return "unknown" as const;
+    })
+    .catch(() => "unknown" as const);
+}
+
+export async function runVisualSearch(plan: BatchPlan): Promise<VisualSearchOutcome> {
+  const imagePath = (plan.vs_image_path || plan.visual_search_image_path || "").trim();
+  if (!imagePath || !fs.existsSync(imagePath)) {
+    log(`[Visual Search] Missing upload image (${imagePath}); skipping.`);
+    return { vs_done: false, vs_ran: false };
+  }
+
+  let ctx: BrowserContext | null = null;
+  let vsRan = false;
+  try {
+    const launched = await launchDesktopContext(plan.desktop_profile_dir, false, plan.account);
+    ctx = launched.context;
+    const page = launched.page;
+    vsRan = true;
+
+    // 1. Open /earn and wait 3s; if already 1/1, return done immediately
+    await page.goto(REWARDS_EARN_URL, { waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => {});
+    await sleep(3000);
+    await dismissPopups(page);
+
+    const initialCardState = await readVisualSearchCardState(page);
+    if (initialCardState === "done") {
+      log("[Visual Search] Card already ticked (1/1) on /earn; marking done.");
+      return { vs_done: true, vs_ran: true };
+    }
+
+    // 2. Click Visual Search Streak card on /earn (catching new tab if opened)
+    let activePage: Page = page;
+    const earnCardSelectors = [
+      'button:has-text("Visual Search"), button:has-text("Tìm kiếm trực quan")',
+      '[aria-label*="Visual Search" i], [aria-label*="Tìm kiếm trực quan" i]',
+      'a[href*="visualsearch"], a[href*="visual-search"], a[href*="vsstreak"]',
+    ];
+    for (const sel of earnCardSelectors) {
+      const loc = page.locator(sel).first();
+      if (await isVisibleSafe(loc, 1000)) {
+        await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {});
+        const newTabPromise = ctx.waitForEvent("page", { timeout: 5000 }).catch(() => null);
+        await loc.click({ timeout: 3000 }).catch(() => loc.click({ force: true, timeout: 2000 }).catch(() => {}));
+        const opened = await newTabPromise;
+        if (opened && !opened.isClosed()) {
+          activePage = opened;
+          await activePage.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => {});
+        }
+        await sleep(1500);
+        break;
+      }
+    }
+
+    // If still on rewards.bing.com and a CTA button ("Search now" / "Try it now") is shown, click it
+    if (activePage.url().includes("rewards.bing.com")) {
+      const ctaSelectors = [
+        '[role="dialog"] a[href*="vsstreak"]',
+        '[role="dialog"] a[href*="bing.com"]',
+        '[role="dialog"] button:has-text("Search now")',
+        '[role="dialog"] a:has-text("Search now")',
+        '[role="dialog"] button:has-text("Try it now")',
+        '[role="dialog"] a:has-text("Try it now")',
+        '[role="dialog"] button:has-text("Tìm kiếm ngay")',
+        '[role="dialog"] a:has-text("Tìm kiếm ngay")',
+        'button:has-text("Search now"), a:has-text("Search now")',
+        'button:has-text("Try it now"), a:has-text("Try it now")',
+      ];
+      for (const sel of ctaSelectors) {
+        const cta = activePage.locator(sel).first();
+        if (await isVisibleSafe(cta, 700)) {
+          const newTabPromise = ctx.waitForEvent("page", { timeout: 5000 }).catch(() => null);
+          await cta.click({ timeout: 2500 }).catch(() => {});
+          const opened = await newTabPromise;
+          if (opened && !opened.isClosed()) {
+            activePage = opened;
+            await activePage.waitForLoadState("domcontentloaded", { timeout: 8000 }).catch(() => {});
+          }
+          await sleep(1500);
+          break;
+        }
+      }
+    }
+
+    // 3. Ensure we are on a Bing search page with the Visual Search camera button
+    const vsBtnSelector =
+      '#sb_sbip, [aria-label*="Search using an image" i], [aria-label*="Tìm kiếm bằng hình ảnh" i], #sb_sbi';
+    const hasCamAlready = await isVisibleSafe(activePage.locator(vsBtnSelector).first(), 2000);
+    if (!hasCamAlready) {
+      await activePage.goto(BING_HOME_URL, { waitUntil: "domcontentloaded", timeout: 20000 });
+      await sleep(1500);
+      await dismissPopups(activePage);
+    }
+
+    await activePage.waitForSelector(vsBtnSelector, { state: "visible", timeout: 12000 });
+
+    const pane = activePage.locator("#sb_sbipane").first();
+    if (!(await isVisibleSafe(pane, 600))) {
+      const camBtn = activePage.locator(vsBtnSelector).first();
+      await camBtn.click({ timeout: 5000 }).catch(() => camBtn.click({ force: true, timeout: 3000 }));
+      await activePage
+        .waitForSelector('#sb_sbipane, #sb_sbipane input[type="file"], #sb_fileinput, input[type="file"]', {
+          state: "attached",
+          timeout: 8000,
+        })
+        .catch(() => {});
+      await sleep(600);
+    }
+
+    const tabState: { openedTab: Page | null } = { openedTab: null };
+    const onNewTab = (pg: Page) => {
+      tabState.openedTab = pg;
+    };
+    ctx.on("page", onNewTab);
+
+    try {
+      const inputSelectors = [
+        '#sb_sbipane input[type="file"]',
+        "#sb_fileinput",
+        'input[type="file"][accept*="image"]',
+        'input[type="file"]',
+      ];
+      let fileInput: Locator | null = null;
+      for (const sel of inputSelectors) {
+        const loc = activePage.locator(sel).first();
+        if ((await loc.count().catch(() => 0)) > 0) {
+          fileInput = loc;
+          break;
+        }
+      }
+      if (!fileInput) {
+        throw new Error("Visual Search file input (input[type='file']) not found");
+      }
+
+      await fileInput.setInputFiles(imagePath);
+
+      // 4. Wait up to 12s for /images/search, then dwell & scroll gently for 8s
+      let resultPage: Page = activePage;
+      const isImagesSearchResult = (u: string) => /\/images\/search/i.test(u) || /bcid=/i.test(u);
+      const deadline = Date.now() + 12000;
+      while (Date.now() < deadline) {
+        if (isImagesSearchResult(activePage.url())) {
+          resultPage = activePage;
+          break;
+        }
+        const newTab = tabState.openedTab;
+        if (newTab && !newTab.isClosed() && isImagesSearchResult(newTab.url())) {
+          resultPage = newTab;
+          break;
+        }
+        await sleep(300);
+      }
+
+      if (!isImagesSearchResult(resultPage.url())) {
+        log(`[Visual Search] Upload did not reach /images/search (url=${resultPage.url()})`);
+        return { vs_done: false, vs_ran: true };
+      }
+
+      await resultPage.waitForLoadState("domcontentloaded", { timeout: 10000 }).catch(() => {});
+      await sleep(4000);
+      await resultPage.mouse.wheel(0, randInt(220, 420)).catch(() => {});
+      await sleep(4000);
+    } finally {
+      ctx.off("page", onNewTab);
+    }
+
+    // 5. Mandatory verification on /earn
+    await page.goto(REWARDS_EARN_URL, { waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => {});
+    await sleep(3000);
+    await dismissPopups(page);
+
+    const verifiedState = await readVisualSearchCardState(page);
+    if (verifiedState === "done") {
+      log("[Visual Search] Verified 1/1 on /earn; marking done.");
+      return { vs_done: true, vs_ran: true };
+    }
+
+    log("[Visual Search] Upload finished but /earn card still 0/1 -> will retry");
+    return { vs_done: false, vs_ran: true };
+  } catch (err) {
+    const msg = `Visual Search error: ${err instanceof Error ? err.message : String(err)}`;
+    log(`[Visual Search] ${msg}`);
+    return { vs_done: false, vs_ran: vsRan, error: msg };
+  } finally {
+    await safeCloseContext(ctx, 5000);
+  }
 }

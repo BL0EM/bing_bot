@@ -133,7 +133,7 @@ export async function runDesktopSearch(
   plan: BatchPlan,
   result: WorkerResult
 ): Promise<void> {
-  const queries = (plan.pc_queries || []).slice(0, 3);
+  const queries = (plan.pc_queries || []).slice(0, 4);
   if (queries.length === 0) return;
 
   log(`[PC Search] Running ${queries.length} queries...`);
@@ -170,7 +170,7 @@ export async function runMobileSearch(
   plan: BatchPlan,
   result: WorkerResult
 ): Promise<void> {
-  const queries = (plan.mobile_queries || []).slice(0, 3);
+  const queries = (plan.mobile_queries || []).slice(0, 4);
   if (queries.length === 0) return;
 
   log(`[Mobile Search] Running ${queries.length} queries (Autocomplete DISABLED, direct #sb_form_q + Enter)...`);

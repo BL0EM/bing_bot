@@ -12,17 +12,115 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
+// safeMultiWriter writes to logFile first and then attempts to write to stdout,
+// ignoring any error from stdout (e.g., invalid handle under -H=windowsgui).
+type safeMultiWriter struct {
+	mu      sync.Mutex
+	logFile io.Writer
+	stdout  io.Writer
+}
+
+func newSafeMultiWriter(logFile, stdout io.Writer) *safeMultiWriter {
+	return &safeMultiWriter{
+		logFile: logFile,
+		stdout:  stdout,
+	}
+}
+
+func (w *safeMultiWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.logFile != nil {
+		n, err := w.logFile.Write(p)
+		if err != nil {
+			return n, err
+		}
+		if n != len(p) {
+			return n, io.ErrShortWrite
+		}
+	}
+
+	if w.stdout != nil {
+		_, _ = w.stdout.Write(p)
+	}
+
+	return len(p), nil
+}
+
+type DailyStatus struct {
+	DateKey   string `json:"date_key"`
+	AllDone   bool   `json:"all_done"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+func readDailyStatus(rootDir string, today string) (DailyStatus, bool) {
+	statusPath := filepath.Join(rootDir, "data", "daily_status.json")
+	raw, err := os.ReadFile(statusPath)
+	if err != nil {
+		return DailyStatus{}, false
+	}
+	var st DailyStatus
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return DailyStatus{}, false
+	}
+	if strings.TrimSpace(st.DateKey) != today {
+		return st, false
+	}
+	return st, true
+}
+
+// HandlePostRunPower applies the 2-tier power policy:
+//   - exitCode == 10 (Circadian Guard): Hibernate (S4) after 15s idle unless --no-hibernate or --dry-run.
+//   - exitCode == 0: Hibernate (S4) after 30s idle if today's data/daily_status.json has all_done=true
+//     and !noHibernate; otherwise Sleep (S3) via RunAutoSleep after 10s idle (unless --no-sleep or --dry-run).
+func HandlePostRunPower(
+	rootDir string,
+	exitCode int,
+	noSleep bool,
+	noHibernate bool,
+	dryRun bool,
+	now time.Time,
+	deps AutoSleepDeps,
+	logf func(string, ...any),
+) (bool, string) {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	if exitCode == 10 {
+		if noHibernate || dryRun {
+			return false, "hibernate-disabled"
+		}
+		return RunCircadianHibernate(deps, logf)
+	}
+	if !ShouldAttemptAutoSleep(exitCode, noSleep, dryRun) {
+		return false, "power-policy-skipped"
+	}
+
+	today := now.Format("2006-01-02")
+	status, matchedToday := readDailyStatus(rootDir, today)
+	if matchedToday && status.AllDone && !noHibernate {
+		return RunAutoHibernate(deps, logf)
+	}
+	return RunAutoSleep(deps, logf)
+}
+
+const stage2Timeout = 620 * time.Second
+
 type batchPlanSummary struct {
-	HasBrowserTasks bool   `json:"has_browser_tasks"`
-	RunActivities   bool   `json:"run_activities"`
-	RunVisualSearch bool   `json:"run_visual_search"`
+	HasBrowserTasks bool     `json:"has_browser_tasks"`
+	RunActivities   bool     `json:"run_activities"`
+	RunVisualSearch bool     `json:"run_visual_search"`
+	RunEdgeBrowsing bool     `json:"run_edge_browsing"`
+	RunRewardsApp   bool     `json:"run_rewards_app"`
 	PCQueries       []string `json:"pc_queries"`
 	MobileQueries   []string `json:"mobile_queries"`
-	KnownPoints     int    `json:"known_points_before"`
-	KnownBingStar   int    `json:"known_bing_star_before"`
+	KnownPoints     int      `json:"known_points_before"`
+	KnownBingStar   int      `json:"known_bing_star_before"`
 }
 
 func resolveRootDir() string {
@@ -71,10 +169,11 @@ func writeTimeoutWorkerResult(rootDir, account string, plan batchPlanSummary) {
 		if json.Unmarshal(raw, &existing) == nil {
 			existing["status"] = "timeout"
 			existing["finished_at"] = time.Now().Format(time.RFC3339)
+			timeoutMsg := fmt.Sprintf("Worker exceeded %ds timeout and was terminated by Go Job Object", int(stage2Timeout/time.Second))
 			if errs, ok := existing["errors"].([]any); ok {
-				existing["errors"] = append(errs, "Worker exceeded 220s timeout and was terminated by Go Job Object")
+				existing["errors"] = append(errs, timeoutMsg)
 			} else {
-				existing["errors"] = []string{"Worker exceeded 220s timeout and was terminated by Go Job Object"}
+				existing["errors"] = []string{timeoutMsg}
 			}
 			if b, mErr := json.MarshalIndent(existing, "", "  "); mErr == nil {
 				_ = os.WriteFile(resultPath, b, 0644)
@@ -92,6 +191,7 @@ func writeTimeoutWorkerResult(rootDir, account string, plan batchPlanSummary) {
 		"daily_set_done":          false,
 		"keep_earning_done":       false,
 		"edge_browsing_done":      false,
+		"edge_browsing_minutes":   -1,
 		"visual_search_done":      false,
 		"visual_search_attempted": false,
 		"pc_completed":            0,
@@ -105,10 +205,14 @@ func writeTimeoutWorkerResult(rootDir, account string, plan batchPlanSummary) {
 		"points_before":           plan.KnownPoints,
 		"points_after":            plan.KnownPoints,
 		"bing_star_points":        plan.KnownBingStar,
-		"cooldown_detected":       false,
-		"attempted_offers_added":  []string{},
+		"cooldown_detected":           false,
+		"rewards_app_ran":             false,
+		"rewards_app_done":            false,
+		"attempted_offers_added":      []string{},
 		"attempted_quest_tasks_added": []string{},
-		"errors":                  []string{"Worker exceeded 220s timeout and was terminated by Go Job Object"},
+		"attempted_app_offers_added":  []string{},
+		"rewards_app_points":          0,
+		"errors":                      []string{fmt.Sprintf("Worker exceeded %ds timeout and was terminated by Go Job Object", int(stage2Timeout/time.Second))},
 	}
 	if b, err := json.MarshalIndent(fallback, "", "  "); err == nil {
 		_ = os.WriteFile(resultPath, b, 0644)
@@ -122,6 +226,7 @@ func main() {
 	skipJitter := flag.Bool("skip-jitter", false, "Skip startup jitter (15-30s)")
 	dryRun := flag.Bool("dry-run", false, "Run Tier-2 planner only and skip Tier-3 browser worker")
 	noSleep := flag.Bool("no-sleep", false, "Disable Smart Auto-Sleep after successful completion")
+	noHibernate := flag.Bool("no-hibernate", false, "Disable Auto-Hibernate (S4) on 100% completion or Circadian Guard")
 	flag.Parse()
 
 	cleanAccount := strings.TrimSpace(*account)
@@ -134,11 +239,12 @@ func main() {
 	_ = os.MkdirAll(logsDir, 0755)
 	logPath := filepath.Join(logsDir, fmt.Sprintf("supervisor_%s.log", time.Now().Format("2006-01-02")))
 
-	var outWriter io.Writer = os.Stdout
+	var logWriter io.Writer
 	if logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
 		defer logFile.Close()
-		outWriter = io.MultiWriter(os.Stdout, logFile)
+		logWriter = logFile
 	}
+	outWriter := newSafeMultiWriter(logWriter, os.Stdout)
 
 	logf := func(format string, args ...any) {
 		ts := time.Now().Format("2006-01-02 15:04:05")
@@ -151,6 +257,7 @@ func main() {
 	// 1. Circadian Guard (07:00 - 22:30)
 	if !*forceHours && !IsWithinCircadianWindow(time.Now()) {
 		logf("[Circadian Guard] Outside active hours (07:00 - 22:30). Exiting with code 10.")
+		HandlePostRunPower(rootDir, 10, *noSleep, *noHibernate, *dryRun, time.Now(), DefaultAutoSleepDeps(), logf)
 		os.Exit(10)
 	}
 
@@ -166,12 +273,12 @@ func main() {
 	}
 	defer mtx.Release()
 
-	maybeAutoSleep := func(exitCode int) {
+	maybeAutoPower := func(exitCode int) {
 		if !ShouldAttemptAutoSleep(exitCode, *noSleep, *dryRun) {
 			return
 		}
 		mtx.Release()
-		RunAutoSleep(DefaultAutoSleepDeps(), logf)
+		HandlePostRunPower(rootDir, exitCode, *noSleep, *noHibernate, *dryRun, time.Now(), DefaultAutoSleepDeps(), logf)
 	}
 
 	// 3. Startup Jitter (15-30s)
@@ -234,22 +341,25 @@ func main() {
 
 	if !plan.HasBrowserTasks {
 		logf("[Pipeline] has_browser_tasks=false -> all daily tasks & searches done. Skipping TS worker (exit 0).")
-		maybeAutoSleep(0)
+		if !*dryRun {
+			RunDailyCleanup(rootDir, cleanAccount, time.Now(), logf)
+		}
+		maybeAutoPower(0)
 		os.Exit(0)
 	}
 	if *dryRun {
-		logf("[Dry-Run] Stopping after batch_plan.json generation (pc=%d, mobile=%d, activities=%v, vs=%v). Exit 0.",
-			len(plan.PCQueries), len(plan.MobileQueries), plan.RunActivities, plan.RunVisualSearch)
+		logf("[Dry-Run] Stopping after batch_plan.json generation (pc=%d, mobile=%d, activities=%v, vs=%v, edge=%v, rewards_app=%v). Exit 0.",
+			len(plan.PCQueries), len(plan.MobileQueries), plan.RunActivities, plan.RunVisualSearch, plan.RunEdgeBrowsing, plan.RunRewardsApp)
 		os.Exit(0)
 	}
 
-	// Stage 2: Tier 3 TypeScript Browser Worker (220s hard timeout in Job Object)
+	// Stage 2: Tier 3 TypeScript Browser Worker (620s hard timeout in Job Object)
 	workerScript := filepath.Join(rootDir, "browser-worker", "dist", "index.js")
-	logf("[Stage 2/3] Running TypeScript Browser Worker in Windows Job Object (timeout=220s)...")
-	workerCode, workerErr := RunInJob(ctx, nodeExe, []string{workerScript}, rootDir, 220*time.Second, outWriter)
+	logf("[Stage 2/3] Running TypeScript Browser Worker in Windows Job Object (timeout=%ds)...", int(stage2Timeout/time.Second))
+	workerCode, workerErr := RunInJob(ctx, nodeExe, []string{workerScript}, rootDir, stage2Timeout, outWriter)
 	workerTimedOut := workerCode == 30 || errIsTimeout(workerErr)
 	if workerTimedOut {
-		logf("[Stage 2/3] WATCHDOG: Worker exceeded 220s -> TerminateJobObject killed entire process tree (code 30).")
+		logf("[Stage 2/3] WATCHDOG: Worker exceeded %ds -> TerminateJobObject killed entire process tree (code 30).", int(stage2Timeout/time.Second))
 		writeTimeoutWorkerResult(rootDir, cleanAccount, plan)
 	} else if workerErr != nil || workerCode != 0 {
 		logf("[Stage 2/3] Worker exited with code=%d, err=%v", workerCode, workerErr)
@@ -271,12 +381,16 @@ func main() {
 		logf("[Stage 3/3] Ingester error: %v", ingestErr)
 	}
 
+	if !*dryRun {
+		RunDailyCleanup(rootDir, cleanAccount, time.Now(), logf)
+	}
+
 	if workerTimedOut {
 		logf("=== Supervisor finished with exit code 30 (worker timeout) ===")
 		os.Exit(30)
 	}
 	logf("=== Supervisor finished with exit code %d ===", ingestCode)
-	maybeAutoSleep(ingestCode)
+	maybeAutoPower(ingestCode)
 	os.Exit(ingestCode)
 }
 

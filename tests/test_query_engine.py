@@ -91,7 +91,7 @@ def test_state_db_wal_and_monotonic_bing_star(tmp_path: Path):
 
     assert db.increment_visual_search_attempts(date_key, "default", 1) == 1
     assert db.increment_visual_search_attempts(date_key, "default", 1) == 2
-    assert db.increment_visual_search_attempts(date_key, "default", 5) == 3
+    assert db.increment_visual_search_attempts(date_key, "default", 5) == 2
 
 
 def test_state_db_monotonic_pc_mobile_ignores_negative(tmp_path: Path):

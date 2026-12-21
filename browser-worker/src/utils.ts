@@ -91,8 +91,18 @@ export async function safeCloseContext(
   }
 }
 
+export function formatLocalTimestamp(date: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const yyyy = date.getFullYear();
+  const mm = pad(date.getMonth() + 1);
+  const dd = pad(date.getDate());
+  const hh = pad(date.getHours());
+  const min = pad(date.getMinutes());
+  const ss = pad(date.getSeconds());
+  return `${yyyy}-${mm}-${dd} ${hh}:${min}:${ss}`;
+}
+
 export function log(msg: string): void {
-  const now = new Date();
-  const ts = now.toISOString().replace("T", " ").slice(0, 19);
+  const ts = formatLocalTimestamp(new Date());
   console.log(`[${ts}] [TS-Worker] ${msg}`);
 }

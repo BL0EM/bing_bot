@@ -10,7 +10,12 @@ export interface BatchPlan {
   exit_on_cooldown: boolean;
   has_browser_tasks: boolean;
   run_activities: boolean;
+  visual_search?: boolean;
   run_visual_search: boolean;
+  run_edge_browsing?: boolean;
+  edge_browsing_slice_sec?: number;
+  edge_browsing_minutes_before?: number;
+  vs_image_path?: string | null;
   visual_search_image_path: string | null;
   pc_queries: string[];
   mobile_queries: string[];
@@ -20,6 +25,10 @@ export interface BatchPlan {
   known_bing_star_before: number;
   attempted_offers: string[];
   attempted_quest_tasks: string[];
+  run_rewards_app?: boolean;
+  rewards_app_aumid?: string;
+  rewards_app_cdp_url?: string;
+  attempted_app_offers?: string[];
 }
 
 export type WorkerStatus = "ok" | "partial" | "timeout" | "error";
@@ -33,8 +42,11 @@ export interface WorkerResult {
   daily_set_done: boolean;
   keep_earning_done: boolean;
   edge_browsing_done: boolean;
+  edge_browsing_minutes: number;
   visual_search_done: boolean;
   visual_search_attempted: boolean;
+  vs_ran?: boolean;
+  vs_done?: boolean;
   pc_completed: number;
   mobile_completed: number;
   pc_queries_used: string[];
@@ -49,6 +61,10 @@ export interface WorkerResult {
   cooldown_detected: boolean;
   attempted_offers_added: string[];
   attempted_quest_tasks_added: string[];
+  rewards_app_ran: boolean;
+  rewards_app_done: boolean;
+  attempted_app_offers_added: string[];
+  rewards_app_points: number;
   errors: string[];
 }
 

@@ -145,15 +145,28 @@ async function attachStealthAndBlocker(
   });
 }
 
+const COMMON_BROWSER_ARGS = [
+  "--disable-gpu-vsync",
+  "--frame-rate-limit=15",
+  "--blink-settings=imagesEnabled=true",
+  "--disk-cache-size=52428800",
+  "--media-cache-size=20971520",
+  "--disable-component-update",
+  "--disable-crash-reporter",
+];
+
+const OFFSCREEN_HEADED_ARGS = [
+  "--window-position=-32000,-32000",
+  "--window-size=1280,800",
+  "--no-first-run",
+  "--no-default-browser-check",
+  "--disable-features=CalculateNativeWinOcclusion",
+];
+
 export function buildDesktopArgs(headless: boolean): string[] {
-  const base = [
-    "--disable-gpu-vsync",
-    "--frame-rate-limit=15",
-    "--blink-settings=imagesEnabled=true",
-  ];
   if (headless) {
     return [
-      ...base,
+      ...COMMON_BROWSER_ARGS,
       "--headless=new",
       "--use-gl=angle",
       "--use-angle=swiftshader",
@@ -161,7 +174,7 @@ export function buildDesktopArgs(headless: boolean): string[] {
       "--enable-unsafe-swiftshader",
     ];
   }
-  return [...base, "--start-maximized"];
+  return [...COMMON_BROWSER_ARGS, ...OFFSCREEN_HEADED_ARGS];
 }
 
 export async function launchDesktopContext(
@@ -176,8 +189,11 @@ export async function launchDesktopContext(
     chromium.launchPersistentContext(profileDir, {
       channel: "msedge",
       headless,
+      chromiumSandbox: true,
       args,
-      ignoreDefaultArgs: headless ? ["--headless"] : undefined,
+      ignoreDefaultArgs: headless
+        ? ["--headless", "--enable-automation", "--no-sandbox"]
+        : ["--enable-automation", "--no-sandbox"],
       userAgent: DESKTOP_EDGE_UA,
       viewport: headless ? { width: 1366, height: 768 } : null,
       locale: "vi-VN",
@@ -210,9 +226,7 @@ export async function launchMobileContext(
       : "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 EdgA/131.0.0.0";
 
   const args = [
-    "--disable-gpu-vsync",
-    "--frame-rate-limit=15",
-    "--blink-settings=imagesEnabled=true",
+    ...COMMON_BROWSER_ARGS,
     ...(headless
       ? [
           "--headless=new",
@@ -221,7 +235,7 @@ export async function launchMobileContext(
           "--enable-webgl",
           "--enable-unsafe-swiftshader",
         ]
-      : []),
+      : OFFSCREEN_HEADED_ARGS),
   ];
 
   log(`Launching Mobile Edge context (headless=${headless}, profile=${profileDir})`);
@@ -229,8 +243,11 @@ export async function launchMobileContext(
     chromium.launchPersistentContext(profileDir, {
       channel: "msedge",
       headless,
+      chromiumSandbox: true,
       args,
-      ignoreDefaultArgs: headless ? ["--headless"] : undefined,
+      ignoreDefaultArgs: headless
+        ? ["--headless", "--enable-automation", "--no-sandbox"]
+        : ["--enable-automation", "--no-sandbox"],
       userAgent: ua,
       viewport: { width: 412, height: 915 },
       screen: { width: 412, height: 915 },

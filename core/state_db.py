@@ -5,19 +5,22 @@ Manages daily_progress, query_history, and session_logs in data/rewards.db.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import os
 import re
 import shutil
 import sqlite3
+import unicodedata
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DATA_DIR = ROOT_DIR / "data"
 DEFAULT_DB_PATH = DEFAULT_DATA_DIR / "rewards.db"
-MAX_VISUAL_SEARCH_ATTEMPTS_PER_DAY = 3
+MAX_VISUAL_SEARCH_ATTEMPTS_PER_DAY = 2
+MAX_REWARDS_APP_ATTEMPTS_PER_DAY = 2
 
 
 def normalize_offer_title(title: str) -> str:
@@ -71,6 +74,7 @@ class StateDB:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
+        self.prune_old_search_history(days=30)
 
     def connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=5.0)
@@ -80,8 +84,17 @@ class StateDB:
         conn.execute("PRAGMA foreign_keys=ON;")
         return conn
 
+    @contextlib.contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        conn = self.connect()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     def _init_schema(self) -> None:
-        with self.connect() as conn:
+        with self._tx() as conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS daily_progress (
@@ -93,6 +106,9 @@ class StateDB:
                     visual_search_done INTEGER NOT NULL DEFAULT 0,
                     visual_search_attempts INTEGER NOT NULL DEFAULT 0,
                     edge_browsing_done INTEGER NOT NULL DEFAULT 0,
+                    edge_browsing_minutes INTEGER DEFAULT 0,
+                    rewards_app_done INTEGER NOT NULL DEFAULT 0,
+                    rewards_app_attempts INTEGER NOT NULL DEFAULT 0,
                     pc_cur INTEGER NOT NULL DEFAULT 0,
                     pc_max INTEGER NOT NULL DEFAULT 90,
                     mobile_cur INTEGER NOT NULL DEFAULT 0,
@@ -101,6 +117,7 @@ class StateDB:
                     bing_star_points INTEGER NOT NULL DEFAULT 0,
                     attempted_offers TEXT NOT NULL DEFAULT '[]',
                     attempted_quest_tasks TEXT NOT NULL DEFAULT '[]',
+                    attempted_app_offers TEXT NOT NULL DEFAULT '[]',
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (date_key, account)
                 );
@@ -131,18 +148,45 @@ class StateDB:
                     details TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS search_history (
+                    query_norm TEXT PRIMARY KEY,
+                    raw_query TEXT NOT NULL,
+                    surface TEXT NOT NULL,
+                    used_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_search_history_used_at
+                    ON search_history(used_at);
+
+                CREATE TABLE IF NOT EXISTS used_vs_images (
+                    sha256 TEXT PRIMARY KEY,
+                    filename TEXT NOT NULL DEFAULT '',
+                    used_date TEXT NOT NULL
+                );
                 """
             )
+            cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(daily_progress)").fetchall()}
+            migrations = (
+                ("visual_search_attempts", "INTEGER DEFAULT 0"),
+                ("edge_browsing_minutes", "INTEGER DEFAULT 0"),
+                ("rewards_app_done", "INTEGER DEFAULT 0"),
+                ("rewards_app_attempts", "INTEGER DEFAULT 0"),
+                ("attempted_app_offers", "TEXT DEFAULT '[]'"),
+            )
+            for col_name, col_def in migrations:
+                if col_name not in cols:
+                    conn.execute(f"ALTER TABLE daily_progress ADD COLUMN {col_name} {col_def}")
             conn.commit()
 
     def get_journal_mode(self) -> str:
-        with self.connect() as conn:
+        with self._tx() as conn:
             row = conn.execute("PRAGMA journal_mode;").fetchone()
             return str(row[0]).lower() if row else ""
 
     def ensure_daily_row(self, date_key: str, account: str = "default") -> dict[str, Any]:
         now_iso = datetime.datetime.now().isoformat()
-        with self.connect() as conn:
+        with self._tx() as conn:
             conn.execute(
                 """
                 INSERT OR IGNORE INTO daily_progress (date_key, account, updated_at)
@@ -155,7 +199,7 @@ class StateDB:
 
     def get_daily_progress(self, date_key: str, account: str = "default") -> dict[str, Any]:
         now_iso = datetime.datetime.now().isoformat()
-        with self.connect() as conn:
+        with self._tx() as conn:
             row = conn.execute(
                 "SELECT * FROM daily_progress WHERE date_key = ? AND account = ?",
                 (date_key, account),
@@ -175,8 +219,12 @@ class StateDB:
         data["checkin_done"] = bool(data.get("checkin_done"))
         data["read_to_earn_done"] = bool(data.get("read_to_earn_done"))
         data["visual_search_done"] = bool(data.get("visual_search_done"))
+        data["visual_search_attempts"] = max(0, int(data.get("visual_search_attempts") or 0))
         data["edge_browsing_done"] = bool(data.get("edge_browsing_done"))
-        for list_col in ("attempted_offers", "attempted_quest_tasks"):
+        data["edge_browsing_minutes"] = max(0, int(data.get("edge_browsing_minutes") or 0))
+        data["rewards_app_done"] = bool(data.get("rewards_app_done"))
+        data["rewards_app_attempts"] = max(0, int(data.get("rewards_app_attempts") or 0))
+        for list_col in ("attempted_offers", "attempted_quest_tasks", "attempted_app_offers"):
             try:
                 parsed = json.loads(data.get(list_col) or "[]")
                 data[list_col] = parsed if isinstance(parsed, list) else []
@@ -185,7 +233,7 @@ class StateDB:
         return data
 
     def get_last_known_points(self, account: str = "default") -> int:
-        with self.connect() as conn:
+        with self._tx() as conn:
             row = conn.execute(
                 """
                 SELECT last_points FROM daily_progress
@@ -222,25 +270,61 @@ class StateDB:
             elif key in allowed_int:
                 assignments.append(f"{key} = ?")
                 params.append(max(0, int(val or 0)))
-            elif key in ("pc_cur", "mobile_cur", "bing_star_points"):
+            elif key == "rewards_app_done":
+                assignments.append("rewards_app_done = MAX(COALESCE(rewards_app_done, 0), ?)")
+                params.append(1 if val else 0)
+            elif key in (
+                "pc_cur",
+                "mobile_cur",
+                "bing_star_points",
+                "edge_browsing_minutes",
+                "rewards_app_attempts",
+            ):
                 # Monotonic enforcement within the same date_key; ignore negative values (< 0)
                 if val is not None:
                     parsed = int(val)
                     if parsed >= 0:
-                        assignments.append(f"{key} = MAX({key}, ?)")
+                        assignments.append(f"{key} = MAX(COALESCE({key}, 0), ?)")
                         params.append(parsed)
             elif key in ("attempted_offers", "attempted_quest_tasks"):
                 assignments.append(f"{key} = ?")
                 params.append(json.dumps(list(val or []), ensure_ascii=False))
 
-        if assignments:
-            assignments.append("updated_at = ?")
-            params.append(datetime.datetime.now().isoformat())
-            params.extend([date_key, account])
-            sql = f"UPDATE daily_progress SET {', '.join(assignments)} WHERE date_key = ? AND account = ?"
-            with self.connect() as conn:
-                conn.execute(sql, params)
-                conn.commit()
+        if "attempted_app_offers" in fields or assignments:
+            with self._tx() as conn:
+                if "attempted_app_offers" in fields:
+                    raw_val = fields["attempted_app_offers"]
+                    incoming = [raw_val] if isinstance(raw_val, str) else list(raw_val or [])
+                    row = conn.execute(
+                        "SELECT attempted_app_offers FROM daily_progress WHERE date_key = ? AND account = ?",
+                        (date_key, account),
+                    ).fetchone()
+                    existing_raw = row["attempted_app_offers"] if row else "[]"
+                    try:
+                        existing_list = json.loads(existing_raw or "[]")
+                        if not isinstance(existing_list, list):
+                            existing_list = []
+                    except Exception:
+                        existing_list = []
+                    merged: list[str] = []
+                    seen: set[str] = set()
+                    for item in [*existing_list, *incoming]:
+                        if item is None:
+                            continue
+                        clean = str(item).strip()
+                        if clean and clean not in seen:
+                            seen.add(clean)
+                            merged.append(clean)
+                    assignments.append("attempted_app_offers = ?")
+                    params.append(json.dumps(merged, ensure_ascii=False))
+
+                if assignments:
+                    assignments.append("updated_at = ?")
+                    params.append(datetime.datetime.now().isoformat())
+                    params.extend([date_key, account])
+                    sql = f"UPDATE daily_progress SET {', '.join(assignments)} WHERE date_key = ? AND account = ?"
+                    conn.execute(sql, params)
+                    conn.commit()
 
         return self.get_daily_progress(date_key, account)
 
@@ -249,7 +333,7 @@ class StateDB:
         self.ensure_daily_row(date_key, account)
         val = max(0, int(new_points or 0))
         now_iso = datetime.datetime.now().isoformat()
-        with self.connect() as conn:
+        with self._tx() as conn:
             conn.execute(
                 """
                 UPDATE daily_progress
@@ -276,11 +360,11 @@ class StateDB:
         self.ensure_daily_row(date_key, account)
         inc = max(0, int(delta))
         now_iso = datetime.datetime.now().isoformat()
-        with self.connect() as conn:
+        with self._tx() as conn:
             conn.execute(
                 """
                 UPDATE daily_progress
-                SET visual_search_attempts = MIN(?, visual_search_attempts + ?),
+                SET visual_search_attempts = MIN(?, COALESCE(visual_search_attempts, 0) + ?),
                     updated_at = ?
                 WHERE date_key = ? AND account = ?
                 """,
@@ -292,6 +376,62 @@ class StateDB:
                 (date_key, account),
             ).fetchone()
             return int(row["visual_search_attempts"]) if row else 0
+
+    def is_vs_image_used(self, sha256: str) -> bool:
+        """Return True if the given SHA-256 image fingerprint has already been used."""
+        digest = str(sha256 or "").strip().lower()
+        if not digest:
+            return False
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM used_vs_images WHERE sha256 = ? LIMIT 1",
+                (digest,),
+            ).fetchone()
+            return row is not None
+
+    def mark_vs_image_used(self, sha256: str, filename: str, date_key: str) -> None:
+        """Record a successfully used Visual Search image SHA-256 in used_vs_images."""
+        digest = str(sha256 or "").strip().lower()
+        if not digest:
+            return
+        clean_name = str(filename or "").strip()
+        clean_date = str(date_key or datetime.date.today().isoformat()).strip()
+        with self._tx() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO used_vs_images (sha256, filename, used_date)
+                VALUES (?, ?, ?)
+                """,
+                (digest, clean_name, clean_date),
+            )
+            conn.commit()
+
+    def increment_rewards_app_attempts(
+        self,
+        date_key: str,
+        account: str = "default",
+        delta: int = 1,
+    ) -> int:
+        """Increment rewards_app_attempts capped at MAX_REWARDS_APP_ATTEMPTS_PER_DAY."""
+        self.ensure_daily_row(date_key, account)
+        inc = max(0, int(delta))
+        now_iso = datetime.datetime.now().isoformat()
+        with self._tx() as conn:
+            conn.execute(
+                """
+                UPDATE daily_progress
+                SET rewards_app_attempts = MIN(?, COALESCE(rewards_app_attempts, 0) + ?),
+                    updated_at = ?
+                WHERE date_key = ? AND account = ?
+                """,
+                (MAX_REWARDS_APP_ATTEMPTS_PER_DAY, inc, now_iso, date_key, account),
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT rewards_app_attempts FROM daily_progress WHERE date_key = ? AND account = ?",
+                (date_key, account),
+            ).fetchone()
+            return int(row["rewards_app_attempts"]) if row else 0
 
     def append_attempted_items(
         self,
@@ -331,7 +471,7 @@ class StateDB:
         if not clean:
             return
         now_iso = datetime.datetime.now().isoformat()
-        with self.connect() as conn:
+        with self._tx() as conn:
             conn.execute(
                 """
                 INSERT INTO query_history (account, query_text, normalized_tokens, topic, created_at)
@@ -341,8 +481,110 @@ class StateDB:
             )
             conn.commit()
 
-    def get_recent_queries(self, account: str = "default", limit: int = 15) -> list[str]:
-        with self.connect() as conn:
+    @staticmethod
+    def normalize_query(query: str) -> str:
+        """Lowercase, strip excess punctuation, and collapse consecutive spaces."""
+        text = unicodedata.normalize("NFC", str(query or "")).lower()
+        text = re.sub(r"[^\w\s]|_", " ", text)
+        return re.sub(r"\s+", " ", text).strip()
+
+    @staticmethod
+    def _is_before_cutoff(
+        raw_ts: str,
+        cutoff_naive: datetime.datetime,
+        cutoff_aware: datetime.datetime,
+    ) -> bool:
+        s = str(raw_ts or "").strip()
+        if not s:
+            return True
+        norm_s = s[:-1] + "+00:00" if s.endswith("Z") else s
+        try:
+            dt = datetime.datetime.fromisoformat(norm_s)
+            if dt.tzinfo is None:
+                return dt < cutoff_naive
+            return dt < cutoff_aware
+        except ValueError:
+            return s < cutoff_naive.isoformat()
+
+    def prune_old_search_history(self, days: int = 30) -> int:
+        """Delete search_history entries older than `days` days."""
+        keep_days = max(0, int(days))
+        cutoff_naive = datetime.datetime.now() - datetime.timedelta(days=keep_days)
+        cutoff_aware = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=keep_days)
+        with self._tx() as conn:
+            rows = conn.execute("SELECT query_norm, used_at FROM search_history").fetchall()
+            expired = [
+                (str(r["query_norm"]),)
+                for r in rows
+                if self._is_before_cutoff(str(r["used_at"]), cutoff_naive, cutoff_aware)
+            ]
+            if not expired:
+                return 0
+            conn.executemany("DELETE FROM search_history WHERE query_norm = ?", expired)
+            conn.commit()
+            return len(expired)
+
+    def get_recent_queries(self, days: int = 30) -> set[str]:
+        """Return set of normalized queries used within the last `days` days."""
+        window_days = max(0, int(days))
+        cutoff_naive = datetime.datetime.now() - datetime.timedelta(days=window_days)
+        cutoff_aware = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=window_days)
+        with self._tx() as conn:
+            rows = conn.execute("SELECT query_norm, used_at FROM search_history").fetchall()
+        return {
+            str(r["query_norm"])
+            for r in rows
+            if str(r["query_norm"]) and not self._is_before_cutoff(str(r["used_at"]), cutoff_naive, cutoff_aware)
+        }
+
+    def get_recent_raw_queries(self, days: int = 1, limit: int = 30) -> list[str]:
+        """Return recent raw queries from search_history for topic-similarity checks."""
+        window_days = max(0, int(days))
+        cutoff_naive = datetime.datetime.now() - datetime.timedelta(days=window_days)
+        cutoff_aware = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=window_days)
+        with self._tx() as conn:
+            rows = conn.execute(
+                "SELECT raw_query, used_at FROM search_history ORDER BY used_at DESC"
+            ).fetchall()
+        out: list[str] = []
+        for r in rows:
+            if not self._is_before_cutoff(str(r["used_at"]), cutoff_naive, cutoff_aware):
+                raw = str(r["raw_query"] or "").strip()
+                if raw:
+                    out.append(raw)
+                    if len(out) >= max(1, int(limit)):
+                        break
+        return out
+
+    def record_used_queries(self, queries: list[str], surface: str) -> None:
+        """Persist executed search queries into search_history."""
+        if not queries:
+            return
+        clean_surface = str(surface or "pc").strip().lower() or "pc"
+        now_iso = datetime.datetime.now().isoformat()
+        rows: list[tuple[str, str, str, str]] = []
+        for raw in queries:
+            raw_str = str(raw or "").strip()
+            if not raw_str:
+                continue
+            norm = self.normalize_query(raw_str)
+            if not norm:
+                continue
+            rows.append((norm, raw_str, clean_surface, now_iso))
+        if not rows:
+            return
+        with self._tx() as conn:
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO search_history (query_norm, raw_query, surface, used_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                rows,
+            )
+            conn.commit()
+
+    def get_recent_query_history(self, account: str = "default", limit: int = 15) -> list[str]:
+        with self._tx() as conn:
             rows = conn.execute(
                 """
                 SELECT query_text FROM query_history
@@ -368,7 +610,7 @@ class StateDB:
         details: str = "",
     ) -> None:
         now_iso = datetime.datetime.now().isoformat()
-        with self.connect() as conn:
+        with self._tx() as conn:
             conn.execute(
                 """
                 INSERT INTO session_logs (
@@ -406,7 +648,7 @@ class StateDB:
         without deleting or altering legacy profile/token files.
         """
         data_root = Path(data_dir)
-        with self.connect() as conn:
+        with self._tx() as conn:
             existing_row = conn.execute(
                 "SELECT date_key FROM daily_progress WHERE date_key = ? AND account = ?",
                 (date_key, account),
@@ -439,6 +681,11 @@ class StateDB:
                         "read_to_earn_done": bool(daily_json.get("read_to_earn_done")),
                         "visual_search_attempts": int(daily_json.get("visual_search_attempts_today", 0) or 0),
                         "edge_browsing_done": bool(daily_json.get("edge_browsing_done")),
+                        "edge_browsing_minutes": (
+                            30
+                            if daily_json.get("edge_browsing_done")
+                            else min(30, int(daily_json.get("edge_browsing_seconds", 0) or 0) // 60)
+                        ),
                         "bing_star_points": int(daily_json.get("bing_star_points", 0) or 0),
                         "attempted_offers": list(daily_json.get("attempted_offers") or []),
                         "attempted_quest_tasks": list(daily_json.get("attempted_quest_tasks") or []),
