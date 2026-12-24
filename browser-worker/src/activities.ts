@@ -7,7 +7,23 @@ import { isClosedOrCrashError, log, normalizeOfferTitle, randInt, safeCloseConte
 
 const REWARDS_URL = "https://rewards.bing.com";
 const REWARDS_EARN_URL = "https://rewards.bing.com/earn";
+const REWARDS_PANEL_FLYOUT_URL = "https://www.bing.com/rewards/panelflyout";
 const REWARDS_DASHBOARD_URL = "https://rewards.bing.com/dashboard";
+
+async function gotoWithHttp2Retry(page: Page, targetUrl: string, timeoutMs = 20000): Promise<void> {
+  try {
+    await page.goto(targetUrl, { waitUntil: "commit", timeout: timeoutMs });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toUpperCase().includes("ERR_HTTP2_PROTOCOL_ERROR")) {
+      log(`[Dashboard] ERR_HTTP2_PROTOCOL_ERROR on ${targetUrl} -> waiting 2s and retrying once (domcontentloaded)...`);
+      await sleep(2000);
+      await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+      return;
+    }
+    throw err;
+  }
+}
 
 async function isVisibleSafe(loc: Locator, timeoutMs = 600): Promise<boolean> {
   try {
@@ -384,21 +400,25 @@ export async function readDailyProgress(
   };
   page.on("response", onResponse);
 
-  const attemptUrls = [REWARDS_EARN_URL, `${REWARDS_URL}/`];
+  const attemptUrls = [REWARDS_EARN_URL, REWARDS_PANEL_FLYOUT_URL, `${REWARDS_URL}/`];
 
   try {
     for (let attempt = 0; attempt < attemptUrls.length; attempt++) {
       const targetUrl = attemptUrls[attempt];
+      const isFlyout = targetUrl === REWARDS_PANEL_FLYOUT_URL;
       try {
-        await page.goto(targetUrl, { waitUntil: "commit", timeout: 20000 });
+        await gotoWithHttp2Retry(page, targetUrl, 20000);
         // Wait for Microsoft hidden SSO redirect to settle after navigation commit
-        await sleep(2000);
+        await sleep(isFlyout ? 1500 : 2000);
         await page
-          .waitForSelector('[role="progressbar"], section#moreactivities, mee-rewards-user-status-item, #id_rc', {
-            timeout: 12000,
-          })
+          .waitForSelector(
+            isFlyout
+              ? '.credits, [class*="search" i], [role="progressbar"], body'
+              : '[role="progressbar"], section#moreactivities, mee-rewards-user-status-item, #id_rc',
+            { timeout: 12000 }
+          )
           .catch(() => {});
-        await sleep(1500);
+        await sleep(isFlyout ? 1000 : 1500);
         await dismissPopups(page);
 
         const acts = await page.evaluate(() => {
@@ -423,10 +443,10 @@ export async function readDailyProgress(
           return out;
         });
 
-        snap.bing_search_done = acts.bingSearch;
-        snap.daily_set_done = acts.dailySet;
-        snap.edge_browsing_done = acts.edgeBrowsing;
-        snap.visual_search_done = acts.visualSearch;
+        snap.bing_search_done = snap.bing_search_done || acts.bingSearch;
+        snap.daily_set_done = snap.daily_set_done || acts.dailySet;
+        snap.edge_browsing_done = snap.edge_browsing_done || acts.edgeBrowsing;
+        snap.visual_search_done = snap.visual_search_done || acts.visualSearch;
 
         let bodyText = await page.innerText("body").catch(() => "");
         const hasBreakdown =
@@ -435,7 +455,7 @@ export async function readDailyProgress(
           bodyText.includes("Tìm kiếm trên máy tính") ||
           bodyText.includes("Tìm kiếm trên điện thoại");
 
-        if (!hasBreakdown) {
+        if (!isFlyout && !hasBreakdown) {
           const clicked = await page
             .evaluate(() => {
               const btns = Array.from(document.querySelectorAll('button, div[role="button"], a'));
@@ -459,18 +479,26 @@ export async function readDailyProgress(
           /(?:Desktop Bing search|Tìm kiếm trên máy tính|Tìm kiếm trên PC|PC search|Desktop search|PC Bing search)[\s\S]{0,100}?(\d+)\s*\/\s*(\d+)/i
         );
         if (pcMatch) {
-          snap.pc_cur = parseInt(pcMatch[1], 10);
-          snap.pc_max = parseInt(pcMatch[2], 10) || 90;
-          snap.found_pc = true;
+          const parsedPcCur = parseInt(pcMatch[1], 10);
+          const parsedPcMax = parseInt(pcMatch[2], 10);
+          if (parsedPcMax > 0) {
+            snap.pc_cur = parsedPcCur;
+            snap.pc_max = parsedPcMax;
+            snap.found_pc = true;
+          }
         }
 
         const mobMatch = bodyText.match(
           /(?:Mobile Bing search|Tìm kiếm trên điện thoại|Tìm kiếm trên thiết bị di động|Tìm kiếm trên di động|Mobile search|Mobile App search)[\s\S]{0,100}?(\d+)\s*\/\s*(\d+)/i
         );
         if (mobMatch) {
-          snap.mobile_cur = parseInt(mobMatch[1], 10);
-          snap.mobile_max = parseInt(mobMatch[2], 10) || 60;
-          snap.found_mobile = true;
+          const parsedMobCur = parseInt(mobMatch[1], 10);
+          const parsedMobMax = parseInt(mobMatch[2], 10);
+          if (parsedMobMax > 0) {
+            snap.mobile_cur = parsedMobCur;
+            snap.mobile_max = parsedMobMax;
+            snap.found_mobile = true;
+          }
         }
 
         if (userInfoHolder.data) {
@@ -500,8 +528,8 @@ export async function readDailyProgress(
           break;
         }
 
-        if (attempt === 0) {
-          log("[Dashboard] /earn did not expose search counters; retrying fallback https://rewards.bing.com/...");
+        if (attempt < attemptUrls.length - 1) {
+          log(`[Dashboard] ${targetUrl} did not expose valid search counters (or showed 0/0); falling back to ${attemptUrls[attempt + 1]}...`);
           await sleep(1000);
         } else {
           snap.scrape_error = true;
@@ -509,9 +537,10 @@ export async function readDailyProgress(
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const isAborted = msg.toUpperCase().includes("ERR_ABORTED");
-        log(`[Dashboard] Error reading ${targetUrl} (attempt ${attempt + 1}/2): ${msg}`);
-        if (attempt === 0 && (isAborted || !snap.found_pc)) {
-          log("[Dashboard] Retrying progress read with fallback https://rewards.bing.com/...");
+        const isHttp2 = msg.toUpperCase().includes("ERR_HTTP2_PROTOCOL_ERROR");
+        log(`[Dashboard] Error reading ${targetUrl} (attempt ${attempt + 1}/${attemptUrls.length}): ${msg}`);
+        if (attempt < attemptUrls.length - 1 && (isAborted || isHttp2 || !snap.found_pc)) {
+          log(`[Dashboard] Retrying progress read with fallback ${attemptUrls[attempt + 1]}...`);
           await sleep(1500);
           continue;
         }
@@ -795,7 +824,7 @@ async function solveUniversalEarnQuests(
   addedQuests: string[]
 ): Promise<void> {
   try {
-    await page.goto(REWARDS_EARN_URL, { waitUntil: "commit", timeout: 15000 });
+    await page.goto(REWARDS_EARN_URL, { waitUntil: "commit", timeout: 30000 });
     await sleep(2000);
     const questLinks = await page.locator('a[href*="/earn/quest/"]').all();
     const urls: string[] = [];
@@ -811,7 +840,7 @@ async function solveUniversalEarnQuests(
     }
 
     for (const qUrl of urls.slice(0, 4)) {
-      await page.goto(qUrl, { waitUntil: "commit", timeout: 15000 }).catch(() => {});
+      await page.goto(qUrl, { waitUntil: "commit", timeout: 30000 }).catch(() => {});
       await sleep(1800);
       await dismissPopups(page);
 
@@ -1112,23 +1141,24 @@ export async function runEdgeBrowsingSlice(
         finalMinutes = Math.min(30, afterMinutes);
         log(`[Edge Browsing] Dashboard updated: ${finalMinutes}/30 (before=${beforeMinutes}/30).`);
       } else {
-        finalMinutes = Math.min(30, beforeMinutes + sliceMinutes);
+        // Never force 25/30 -> 30/30 without Dashboard confirmation; cap at 29/30 to re-verify once more.
+        finalMinutes = Math.min(29, beforeMinutes + sliceMinutes);
         log(
-          `[Edge Browsing] Dashboard still reports ${afterMinutes}/30 (before=${beforeMinutes}/30) -> estimating ${finalMinutes}/30.`
+          `[Edge Browsing] Dashboard still reports ${afterMinutes}/30 (before=${beforeMinutes}/30) -> capping estimate at ${finalMinutes}/30 to re-verify.`
         );
       }
     } catch (checkErr) {
       if (isClosedOrCrashError(checkErr)) {
-        finalMinutes = Math.min(30, beforeMinutes + 5);
+        finalMinutes = Math.min(29, beforeMinutes + 5);
         log(
-          `[Edge Browsing] Context/page already closed after ${sliceSec}s slice -> estimating ${finalMinutes}/30 (before=${beforeMinutes}/30).`
+          `[Edge Browsing] Context/page already closed after ${sliceSec}s slice -> capping estimate at ${finalMinutes}/30 (before=${beforeMinutes}/30).`
         );
       } else {
-        finalMinutes = Math.min(30, beforeMinutes + sliceMinutes);
+        finalMinutes = Math.min(29, beforeMinutes + sliceMinutes);
         log(
           `[Edge Browsing] Post-slice progress check error (${
             checkErr instanceof Error ? checkErr.message : String(checkErr)
-          }) -> estimating ${finalMinutes}/30.`
+          }) -> capping estimate at ${finalMinutes}/30.`
         );
       }
     }

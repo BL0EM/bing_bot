@@ -191,12 +191,13 @@ async function main(): Promise<void> {
       }
     }
 
+    const isEmergency = process.env.MS_REWARDS_EMERGENCY === "1";
     const totalCompleted = result.pc_completed + result.mobile_completed;
     const totalPlanned = (plan.pc_queries || []).length + (plan.mobile_queries || []).length;
     if (totalPlanned > 0 && totalCompleted < totalPlanned && result.status === "ok") {
       result.status = totalCompleted > 0 ? "partial" : "error";
     }
-    if (totalCompleted > 0 && result.points_after <= result.points_before) {
+    if (!isEmergency && totalCompleted > 0 && result.points_after <= result.points_before) {
       result.cooldown_detected = true;
     }
   } catch (err) {

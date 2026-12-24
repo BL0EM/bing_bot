@@ -11,6 +11,17 @@ import (
 const cleanupLogRetentionDays = 14
 const cleanupTempRetentionDays = 7
 
+var protectedDataFiles = map[string]struct{}{
+	"config.json":        {},
+	"config.json.bak":    {},
+	"runtime_state.json": {},
+}
+
+func isProtectedDataFile(name string) bool {
+	_, ok := protectedDataFiles[strings.ToLower(strings.TrimSpace(name))]
+	return ok
+}
+
 var allowlistedProfileCacheSubpaths = []string{
 	"Default/Cache",
 	"Default/Code Cache",

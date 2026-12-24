@@ -133,10 +133,11 @@ export async function runDesktopSearch(
   plan: BatchPlan,
   result: WorkerResult
 ): Promise<void> {
-  const queries = (plan.pc_queries || []).slice(0, 4);
+  const isEmergency = process.env.MS_REWARDS_EMERGENCY === "1";
+  const queries = isEmergency ? (plan.pc_queries || []) : (plan.pc_queries || []).slice(0, 4);
   if (queries.length === 0) return;
 
-  log(`[PC Search] Running ${queries.length} queries...`);
+  log(`[PC Search] Running ${queries.length} queries${isEmergency ? " (EMERGENCY mode: 1500-3000ms delay, no slice cap)" : ""}...`);
   for (let i = 0; i < queries.length; i++) {
     const q = queries[i];
     log(`[PC Search ${i + 1}/${queries.length}] "${q}"`);
@@ -145,7 +146,7 @@ export async function runDesktopSearch(
       result.pc_completed++;
       result.pc_queries_used.push(q);
       if (i < queries.length - 1) {
-        await sleep(randFloat(3500, 5500));
+        await sleep(isEmergency ? randFloat(1500, 3000) : randFloat(3500, 5500));
       }
     } catch (err) {
       const msg = `PC query '${q}' failed: ${err instanceof Error ? err.message : String(err)}`;
@@ -170,10 +171,15 @@ export async function runMobileSearch(
   plan: BatchPlan,
   result: WorkerResult
 ): Promise<void> {
-  const queries = (plan.mobile_queries || []).slice(0, 4);
+  const isEmergency = process.env.MS_REWARDS_EMERGENCY === "1";
+  const queries = isEmergency ? (plan.mobile_queries || []) : (plan.mobile_queries || []).slice(0, 4);
   if (queries.length === 0) return;
 
-  log(`[Mobile Search] Running ${queries.length} queries (Autocomplete DISABLED, direct #sb_form_q + Enter)...`);
+  log(
+    `[Mobile Search] Running ${queries.length} queries (Autocomplete DISABLED, direct #sb_form_q + Enter${
+      isEmergency ? ", EMERGENCY mode: 1500-3000ms delay, no slice cap" : ""
+    })...`
+  );
   for (let i = 0; i < queries.length; i++) {
     const q = queries[i];
     log(`[Mobile Search ${i + 1}/${queries.length}] "${q}"`);
@@ -182,7 +188,7 @@ export async function runMobileSearch(
       result.mobile_completed++;
       result.mobile_queries_used.push(q);
       if (i < queries.length - 1) {
-        await sleep(randFloat(3500, 5500));
+        await sleep(isEmergency ? randFloat(1500, 3000) : randFloat(3500, 5500));
       }
     } catch (err) {
       const msg = `Mobile query '${q}' failed: ${err instanceof Error ? err.message : String(err)}`;

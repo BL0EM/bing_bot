@@ -11,6 +11,7 @@ import html
 import io
 import json
 import math
+import os
 import random
 import re
 import urllib.request
@@ -21,6 +22,7 @@ from typing import Any, Optional
 from PIL import Image, ImageOps
 
 from core.api_tasks import run_all_api_tasks
+from core.config import load_config
 from core.query_engine import is_too_similar, normalize_tokens
 from core.state_db import (
     DEFAULT_DATA_DIR,
@@ -428,6 +430,35 @@ def _select_queries_for_surface(
                 local_topic_texts.append(eq)
                 used_categories.add(cat)
 
+    # 3. Pass C fallback (mainly for emergency full-quota batches when RSS is empty/scarce):
+    # synthesize distinct natural modifier variants so we reliably reach target_count.
+    if len(selected) < target_count and evergreen_items:
+        fallback_prefixes = (
+            "hướng dẫn",
+            "tổng hợp",
+            "kinh nghiệm",
+            "cập nhật",
+            "review",
+            "mẹo",
+            "tìm hiểu",
+            "so sánh",
+            "thông tin",
+            "bài viết",
+        )
+        for mod in fallback_prefixes:
+            if len(selected) >= target_count:
+                break
+            for _, eq in evergreen_items:
+                if len(selected) >= target_count:
+                    break
+                cand = f"{mod} {eq}".strip()
+                cand_norm = StateDB.normalize_query(cand)
+                if not cand_norm or cand_norm in forbidden_norms:
+                    continue
+                selected.append(cand)
+                forbidden_norms.add(cand_norm)
+                local_topic_texts.append(cand)
+
     return selected, used_categories
 
 
@@ -667,8 +698,18 @@ def prepare_visual_search_image(
     return _ensure_valid_visual_search_jpeg(out_path)
 
 
-def is_daily_all_done(prog: dict[str, Any]) -> bool:
-    """Return True when all daily MS Rewards tasks and search quotas are 100% complete."""
+def is_daily_all_done(
+    prog: dict[str, Any],
+    cfg: Optional[dict[str, Any]] = None,
+    emergency: bool = False,
+) -> bool:
+    """Return True when all enabled daily MS Rewards tasks and search quotas are 100% complete."""
+    enable_pc = bool(cfg.get("enable_pc_search", True)) if isinstance(cfg, dict) else True
+    enable_mob = bool(cfg.get("enable_mobile_search", True)) if isinstance(cfg, dict) else True
+    enable_vs = bool(cfg.get("enable_visual_search", True)) if isinstance(cfg, dict) else True
+    enable_edge = bool(cfg.get("enable_edge_browsing", True)) if isinstance(cfg, dict) else True
+    enable_app = bool(cfg.get("enable_rewards_app", True)) if isinstance(cfg, dict) else True
+
     pc_cur = int(prog.get("pc_cur") or 0)
     pc_max = int(prog.get("pc_max") or 90)
     if pc_max <= 0:
@@ -678,28 +719,51 @@ def is_daily_all_done(prog: dict[str, Any]) -> bool:
     if mob_max <= 0:
         mob_max = 60
     edge_minutes = int(prog.get("edge_browsing_minutes") or 0)
-    rewards_app_ok = (
-        bool(prog.get("rewards_app_done"))
-        or int(prog.get("rewards_app_attempts") or 0) >= MAX_REWARDS_APP_ATTEMPTS_PER_DAY
-    )
+    if emergency:
+        rewards_app_ok = bool(prog.get("rewards_app_done"))
+    else:
+        rewards_app_ok = (
+            bool(prog.get("rewards_app_done"))
+            or int(prog.get("rewards_app_attempts") or 0) >= MAX_REWARDS_APP_ATTEMPTS_PER_DAY
+        )
     return (
-        pc_cur >= pc_max
-        and mob_cur >= mob_max
+        ((not enable_pc) or pc_cur >= pc_max)
+        and ((not enable_mob) or mob_cur >= mob_max)
         and bool(prog.get("daily_activities_done"))
         and bool(prog.get("checkin_done"))
         and bool(prog.get("read_to_earn_done"))
-        and bool(prog.get("visual_search_done"))
-        and (edge_minutes >= 30 or bool(prog.get("edge_browsing_done")))
-        and rewards_app_ok
+        and ((not enable_vs) or bool(prog.get("visual_search_done")))
+        and ((not enable_edge) or edge_minutes >= 30 or bool(prog.get("edge_browsing_done")))
+        and ((not enable_app) or rewards_app_ok)
     )
 
 
-def write_daily_status(data_root: Path, date_key: str, prog: dict[str, Any]) -> dict[str, Any]:
-    """Atomically write data/daily_status.json for the Go supervisor power policy."""
+def write_daily_status(
+    data_root: Path,
+    date_key: str,
+    prog: dict[str, Any],
+    cfg: Optional[dict[str, Any]] = None,
+    emergency: bool = False,
+) -> dict[str, Any]:
+    """Atomically write data/daily_status.json for the Go supervisor and native tray."""
+    pc_max = int(prog.get("pc_max") or 90) or 90
+    mob_max = int(prog.get("mobile_max") or 60) or 60
+    attempted_offers = prog.get("attempted_offers") or []
+    attempted_app_offers = prog.get("attempted_app_offers") or []
     payload: dict[str, Any] = {
         "date_key": date_key,
-        "all_done": is_daily_all_done(prog),
+        "all_done": is_daily_all_done(prog, cfg=cfg, emergency=emergency),
         "updated_at": datetime.datetime.now().isoformat(),
+        "points": int(prog.get("last_points") or 0),
+        "pc_cur": int(prog.get("pc_cur") or 0),
+        "pc_max": pc_max,
+        "mobile_cur": int(prog.get("mobile_cur") or 0),
+        "mobile_max": mob_max,
+        "edge_browsing_minutes": max(0, int(prog.get("edge_browsing_minutes") or 0)),
+        "visual_search_done": bool(prog.get("visual_search_done")),
+        "rewards_app_done": bool(prog.get("rewards_app_done")),
+        "attempted_offers_count": len(attempted_offers) if isinstance(attempted_offers, list) else 0,
+        "attempted_app_offers_count": len(attempted_app_offers) if isinstance(attempted_app_offers, list) else 0,
     }
     atomic_write_json(data_root / "daily_status.json", payload)
     return payload
@@ -716,6 +780,15 @@ async def build_batch_plan(
     clean_acc = (account or "default").strip() or "default"
     date_key = datetime.date.today().isoformat()
     data_root = Path(data_dir)
+    cfg = load_config(data_root, create_if_missing=False)
+    emergency = os.getenv("MS_REWARDS_EMERGENCY") == "1"
+
+    enable_pc = bool(cfg.get("enable_pc_search", True))
+    enable_mob = bool(cfg.get("enable_mobile_search", True))
+    enable_vs = bool(cfg.get("enable_visual_search", True))
+    enable_edge = bool(cfg.get("enable_edge_browsing", True))
+    enable_app = bool(cfg.get("enable_rewards_app", True))
+
     db = StateDB(data_root / "rewards.db")
     db.seed_from_legacy_json_if_empty(date_key, clean_acc, data_dir=data_root)
 
@@ -732,8 +805,9 @@ async def build_batch_plan(
 
     run_activities = not bool(prog["daily_activities_done"])
     run_visual_search = (
-        not bool(prog["visual_search_done"])
-        and int(prog["visual_search_attempts"]) < MAX_VISUAL_SEARCH_ATTEMPTS_PER_DAY
+        enable_vs
+        and not bool(prog["visual_search_done"])
+        and (emergency or int(prog["visual_search_attempts"]) < MAX_VISUAL_SEARCH_ATTEMPTS_PER_DAY)
     )
     vs_image_path: Optional[str] = None
     if run_visual_search:
@@ -743,16 +817,24 @@ async def build_batch_plan(
             vs_image_path = _ensure_valid_visual_search_jpeg(candidate_vs)
 
     edge_browsing_minutes = max(0, int(prog.get("edge_browsing_minutes") or 0))
-    run_edge_browsing = edge_browsing_minutes < 30
+    run_edge_browsing = enable_edge and edge_browsing_minutes < 30
     edge_browsing_slice_sec = 360
     run_rewards_app = (
-        not bool(prog.get("rewards_app_done"))
-    ) and (int(prog.get("rewards_app_attempts") or 0) < MAX_REWARDS_APP_ATTEMPTS_PER_DAY)
+        enable_app
+        and (not bool(prog.get("rewards_app_done")))
+        and (emergency or int(prog.get("rewards_app_attempts") or 0) < MAX_REWARDS_APP_ATTEMPTS_PER_DAY)
+    )
 
-    # Stateless Burst: run 3-4 PC queries and 3-4 Mobile queries per invocation
-    # whenever pc_cur < pc_max or mob_cur < mob_max (even when activities/visual_search run).
-    pc_count = min(random.randint(3, 4), pc_needed)
-    mob_count = min(random.randint(3, 4), mob_needed)
+    # Normal Stateless Burst: 3-4 queries per surface.
+    # Emergency mode: assign full remaining daily quota (up to 30 PC / 20 Mobile).
+    if emergency:
+        pc_count = min(30, pc_needed) if enable_pc else 0
+        mob_count = min(20, mob_needed) if enable_mob else 0
+    else:
+        pc_count = min(random.randint(3, 4), pc_needed) if enable_pc else 0
+        mob_count = min(random.randint(3, 4), mob_needed) if enable_mob else 0
+
+    effective_exit_on_cooldown = False if emergency else bool(exit_on_cooldown)
 
     pc_queries, mobile_queries = generate_queries_for_plan(
         pc_count=pc_count,
@@ -784,7 +866,8 @@ async def build_batch_plan(
         "desktop_profile_dir": str(profile_root / "desktop"),
         "mobile_profile_dir": str(profile_root / "mobile"),
         "headless": bool(headless),
-        "exit_on_cooldown": bool(exit_on_cooldown),
+        "exit_on_cooldown": effective_exit_on_cooldown,
+        "emergency": emergency,
         "has_browser_tasks": has_browser_tasks,
         "run_activities": run_activities,
         "visual_search": run_visual_search,
@@ -811,7 +894,7 @@ async def build_batch_plan(
 
     plan_path = data_root / "batch_plan.json"
     atomic_write_json(plan_path, plan)
-    write_daily_status(data_root, date_key, prog)
+    write_daily_status(data_root, date_key, prog, cfg=cfg, emergency=emergency)
 
     # Clear stale worker_result.json before worker runs
     result_path = data_root / "worker_result.json"
@@ -861,6 +944,8 @@ def ingest_worker_result(
     clean_acc = (account or "default").strip() or "default"
     date_key = datetime.date.today().isoformat()
     data_root = Path(data_dir)
+    cfg = load_config(data_root, create_if_missing=False)
+    emergency = os.getenv("MS_REWARDS_EMERGENCY") == "1"
     db = StateDB(data_root / "rewards.db")
     plan = safe_read_json(data_root / "batch_plan.json", default={}) or {}
     result = safe_read_json(data_root / "worker_result.json", default=None)
@@ -1017,7 +1102,7 @@ def ingest_worker_result(
     )
 
     latest_prog = db.get_daily_progress(date_key, clean_acc)
-    daily_status = write_daily_status(data_root, date_key, latest_prog)
+    daily_status = write_daily_status(data_root, date_key, latest_prog, cfg=cfg, emergency=emergency)
 
     errors = list(result.get("errors") or [])
 
@@ -1045,6 +1130,12 @@ def ingest_worker_result(
 
     if status == "timeout":
         return 30
+
+    if daily_status["all_done"]:
+        return 0
+
+    if emergency:
+        return 0
 
     searches_ran = (pc_completed + mob_completed) > 0
     not_maxed = (pc_cur < pc_max) or (mob_cur < mob_max)

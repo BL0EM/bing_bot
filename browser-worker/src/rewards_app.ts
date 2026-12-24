@@ -257,10 +257,119 @@ async function readAppAvailablePoints(
   return await extractCurrentPoints(page, lastKnownPoints);
 }
 
+const INTERCEPT_CONSOLE_PREFIX = "__BOT_REWARDS_INTERCEPT__:";
+const interceptorAttachedPages = new WeakSet<Page>();
+
+const EXTERNAL_URL_INTERCEPTOR_SCRIPT = `(() => {
+  if (window.__botExtUrlGuardInstalled) return;
+  window.__botExtUrlGuardInstalled = true;
+  const PREFIX = "${INTERCEPT_CONSOLE_PREFIX}";
+  const resolveUrl = (raw) => {
+    try {
+      return new URL(String(raw || ""), location.href).href;
+    } catch {
+      return String(raw || "");
+    }
+  };
+  const isInternalHost = (urlStr) => {
+    try {
+      const h = new URL(urlStr).hostname.toLowerCase();
+      return (
+        h === "rewards.bing.com" ||
+        h.endsWith(".rewards.bing.com") ||
+        h.includes("rewardsnav.localhost") ||
+        h.includes("rewardsrecovery.localhost")
+      );
+    } catch {
+      return false;
+    }
+  };
+  const stripBlankTargets = (root) => {
+    try {
+      const scope = root && root.querySelectorAll ? root : document;
+      scope.querySelectorAll('a[target="_blank"], a[target="_new"]').forEach((a) => {
+        a.removeAttribute("target");
+      });
+    } catch {}
+  };
+  const reportAndBeacon = (resolved) => {
+    if (!resolved) return;
+    try { console.info(PREFIX + resolved); } catch {}
+    if (/^https?:\\/\\//i.test(resolved)) {
+      try { fetch(resolved, { mode: "no-cors", credentials: "include" }).catch(() => {}); } catch {}
+    }
+  };
+
+  stripBlankTargets(document);
+  try {
+    const observer = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (node && node.nodeType === 1) {
+            if (node.matches && node.matches('a[target="_blank"], a[target="_new"]')) {
+              node.removeAttribute("target");
+            }
+            stripBlankTargets(node);
+          }
+        }
+      }
+    });
+    if (document.documentElement) {
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+    }
+  } catch {}
+
+  try {
+    window.open = function(url) {
+      const resolved = resolveUrl(url);
+      reportAndBeacon(resolved);
+      return null;
+    };
+  } catch {}
+
+  document.addEventListener("click", (event) => {
+    try {
+      const el = event.target && event.target.closest ? event.target.closest("a[href]") : null;
+      if (!el) return;
+      const targetAttr = (el.getAttribute("target") || "").toLowerCase();
+      if (targetAttr === "_blank" || targetAttr === "_new") {
+        el.removeAttribute("target");
+      }
+      const rawHref = el.getAttribute("href") || el.href || "";
+      if (!rawHref || rawHref.startsWith("#") || rawHref.toLowerCase().startsWith("javascript:")) return;
+      const resolved = resolveUrl(rawHref);
+      if (/^https?:\\/\\//i.test(resolved) && !isInternalHost(resolved)) {
+        event.preventDefault();
+        reportAndBeacon(resolved);
+      }
+    } catch {}
+  }, true);
+})();`;
+
+async function installExternalUrlInterceptor(page: Page): Promise<void> {
+  if (!interceptorAttachedPages.has(page)) {
+    interceptorAttachedPages.add(page);
+    page.on("console", (msg) => {
+      const text = msg.text();
+      if (text.startsWith(INTERCEPT_CONSOLE_PREFIX)) {
+        const interceptedUrl = text.slice(INTERCEPT_CONSOLE_PREFIX.length).trim();
+        log(`[RewardsApp] Intercepted external URL: ${interceptedUrl}`);
+      }
+    });
+    try {
+      await page.context().addInitScript(EXTERNAL_URL_INTERCEPTOR_SCRIPT);
+    } catch {
+      // ignore if CDP context rejects addInitScript
+    }
+  }
+  await page.evaluate(EXTERNAL_URL_INTERCEPTOR_SCRIPT).catch(() => {});
+}
+
 async function ensureDashboardPage(page: Page): Promise<void> {
   if (!page.url().includes("rewards.bing.com/dashboard")) {
     await page.goto(DASHBOARD_URL, { waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => {});
   }
+  await installExternalUrlInterceptor(page);
   await sleep(randInt(3000, 5000));
 }
 
@@ -389,6 +498,7 @@ async function sweepBingCardSection(
     const expectedPath = returnUrl.includes("/dashboard") ? "/dashboard" : "/earn";
     if (!page.url().includes(expectedPath)) {
       await page.goto(returnUrl, { waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => {});
+      await installExternalUrlInterceptor(page);
       await sleep(randInt(1800, 2600));
     }
   }
@@ -408,6 +518,7 @@ async function navigateToEarnTab(page: Page): Promise<void> {
   if (!page.url().includes("/earn")) {
     await page.goto(EARN_URL, { waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => {});
   }
+  await installExternalUrlInterceptor(page);
   await sleep(randInt(2000, 3500));
 }
 
@@ -485,6 +596,7 @@ async function sweepQuestsAndPunchcards(
     }
 
     await page.goto(quest.url, { waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => {});
+    await installExternalUrlInterceptor(page);
     await sleep(randInt(2000, 3000));
 
     for (let step = 0; step < 10; step++) {
@@ -621,6 +733,7 @@ async function sweepQuestsAndPunchcards(
 
       if (!page.url().includes(`/earn/quest/${slug}`)) {
         await page.goto(quest.url, { waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => {});
+        await installExternalUrlInterceptor(page);
         await sleep(randInt(1500, 2500));
       }
     }
@@ -694,6 +807,7 @@ export async function runRewardsAppSweep(plan: BatchPlan): Promise<RewardsAppSwe
     }
 
     const { page } = found;
+    await installExternalUrlInterceptor(page);
 
     // 1. Dashboard sweep
     await ensureDashboardPage(page);

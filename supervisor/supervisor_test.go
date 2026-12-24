@@ -126,7 +126,7 @@ func TestRunAutoSleep_SkipsWhenTargetAppRunning(t *testing.T) {
 	if reason != "Antigravity.exe" {
 		t.Fatalf("expected reason Antigravity.exe, got %q", reason)
 	}
-	if len(logs) == 0 || !strings.Contains(logs[0], "[Auto-Sleep] Skipping sleep because target app is running: Antigravity.exe") {
+	if len(logs) == 0 || !strings.Contains(logs[0], "[Auto-Sleep] Skipping sleep because selected app is running: Antigravity.exe") {
 		t.Fatalf("expected exact skip log, got %v", logs)
 	}
 	if waited {
@@ -242,28 +242,101 @@ func TestRunAutoSleep_SuspendsWhenIdleAndNoTargetApp(t *testing.T) {
 	}
 }
 
-func TestIsTargetDevProcess(t *testing.T) {
-	cases := []struct {
-		exe  string
-		want bool
-	}{
-		{"Antigravity.exe", true},
-		{"antigravity.exe", true},
-		{"antigravity-ide.exe", true},
-		{"Code.exe", true},
-		{"code.exe", true},
-		{"Code - Insiders.exe", true},
-		{"code - insiders.exe", true},
-		{"Gemini.exe", false},
-		{"msedge.exe", false},
-		{"WindowsTerminal.exe", false},
-		{"explorer.exe", false},
-		{"", false},
-		{"   ", false},
+func TestRespectRunningAppsAndModes(t *testing.T) {
+	// 1. Default config has respect_running_apps=false -> never blocks sleep even if apps exist.
+	def := DefaultConfig()
+	if def.RespectRunningApps {
+		t.Fatalf("default respect_running_apps must be false")
 	}
-	for _, tc := range cases {
-		if got := isTargetDevProcess(tc.exe); got != tc.want {
-			t.Errorf("isTargetDevProcess(%q) = %v, want %v", tc.exe, got, tc.want)
+	if blocked := FindBlockedAppForConfig(def); blocked != "" {
+		t.Fatalf("default config must not block sleep, got %q", blocked)
+	}
+
+	// 2. respect_running_apps=true with matching enabled=true blocks; enabled=false does not.
+	apps := []SleepBlockApp{
+		{Exe: "Antigravity.exe", Enabled: false},
+		{Exe: "Code.exe", Enabled: true},
+	}
+	if got := MatchEnabledSleepBlockApp([]string{"Antigravity.exe"}, apps); got != "" {
+		t.Fatalf("expected disabled Antigravity.exe not to block, got %q", got)
+	}
+	if got := MatchEnabledSleepBlockApp([]string{"code.exe"}, apps); !strings.EqualFold(got, "code.exe") {
+		t.Fatalf("expected enabled code.exe to match case-insensitively, got %q", got)
+	}
+
+	// 3. Mode resolution (--manual, --emergency, env MS_REWARDS_EMERGENCY=1)
+	if m, e, mode := resolveRunMode(false, false, ""); m || e || mode != "scheduled" {
+		t.Fatalf("scheduled mode mismatch: %v %v %q", m, e, mode)
+	}
+	if m, e, mode := resolveRunMode(true, false, ""); !m || e || mode != "manual" {
+		t.Fatalf("manual mode mismatch: %v %v %q", m, e, mode)
+	}
+	if m, e, mode := resolveRunMode(true, false, "1"); m || !e || mode != "emergency" {
+		t.Fatalf("emergency env precedence mismatch: %v %v %q", m, e, mode)
+	}
+	if computeStage2Timeout(false) != 620*time.Second || computeStage2Timeout(true) != 1800*time.Second {
+		t.Fatalf("unexpected stage2 timeouts")
+	}
+
+	// 4. Paused & Active hours & Power policy
+	pausedCfg := DefaultConfig()
+	pausedCfg.BotPaused = true
+	if !shouldSkipForPaused(pausedCfg, false, false) {
+		t.Fatalf("scheduled run must skip when bot_paused=true")
+	}
+	if shouldSkipForPaused(pausedCfg, true, false) || shouldSkipForPaused(pausedCfg, false, true) {
+		t.Fatalf("--manual and --emergency must bypass bot_paused")
+	}
+	pausedCfg.ActiveHoursEnabled = false
+	if shouldEnforceActiveHours(pausedCfg, false, false, false) {
+		t.Fatalf("active hours must be skipped when active_hours_enabled=false")
+	}
+	if !IsWithinActiveHours(time.Date(2026, 12, 23, 23, 30, 0, 0, time.Local), "22:00", "06:00") {
+		t.Fatalf("overnight active window 22:00-06:00 should include 23:30")
+	}
+
+	// 5. HandlePostRunPowerWithConfig skips on manual/emergency/disabled and honors sleep/hibernate
+	cfg := DefaultConfig()
+	cfg.AutoSleepEnabled = true
+	cfg.AutoSleepMode = "hibernate"
+	cfg.AutoSleepWaitSec = 10
+	hibCalls, sleepCalls := 0, 0
+	deps := AutoSleepDeps{
+		FindBlockedProc: func() string { return "" },
+		GetIdle:         func() (time.Duration, error) { return 20 * time.Second, nil },
+		SleepWait:       func(time.Duration) {},
+		Suspend:         func() error { sleepCalls++; return nil },
+		Hibernate:       func() error { hibCalls++; return nil },
+	}
+	if ok, _ := HandlePostRunPowerWithConfig(cfg, 0, PostRunPowerOptions{Manual: true}, deps, nil); ok || hibCalls != 0 {
+		t.Fatalf("--manual must skip auto power")
+	}
+	if ok, _ := HandlePostRunPowerWithConfig(cfg, 0, PostRunPowerOptions{Emergency: true}, deps, nil); ok || hibCalls != 0 {
+		t.Fatalf("--emergency must skip auto power")
+	}
+	if ok, reason := HandlePostRunPowerWithConfig(cfg, 0, PostRunPowerOptions{}, deps, nil); !ok || reason != "hibernated" || hibCalls != 1 {
+		t.Fatalf("expected hibernate, got ok=%v reason=%q calls=%d", ok, reason, hibCalls)
+	}
+	cfg.AutoSleepMode = "sleep"
+	if ok, reason := HandlePostRunPowerWithConfig(cfg, 0, PostRunPowerOptions{}, deps, nil); !ok || reason != "slept" || sleepCalls != 1 {
+		t.Fatalf("expected sleep, got ok=%v reason=%q calls=%d", ok, reason, sleepCalls)
+	}
+}
+
+func TestRunDailyCleanup_PreservesConfigAndRuntimeState(t *testing.T) {
+	rootDir := t.TempDir()
+	dataDir := filepath.Join(rootDir, "data")
+	_ = os.MkdirAll(dataDir, 0755)
+	protected := []string{"config.json", "config.json.bak", "runtime_state.json"}
+	for _, name := range protected {
+		if err := os.WriteFile(filepath.Join(dataDir, name), []byte("{}"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	RunDailyCleanup(rootDir, "default", time.Date(2026, 12, 23, 12, 0, 0, 0, time.Local), nil)
+	for _, name := range protected {
+		if _, err := os.Stat(filepath.Join(dataDir, name)); err != nil {
+			t.Fatalf("expected protected file %s to be preserved: %v", name, err)
 		}
 	}
 }
@@ -447,7 +520,7 @@ func TestHandlePostRunPower_AllDone_HibernatesWhenIdle(t *testing.T) {
 		t.Fatalf("expected 0 Suspend calls when all_done=true, got %d", suspendCalls)
 	}
 	joined := strings.Join(logs, "\n")
-	if !strings.Contains(joined, "[Auto-Hibernate] All daily tasks 100% complete & system idle -> Putting machine into Hibernate (S4)...") {
+	if !strings.Contains(joined, "[Auto-Hibernate] System idle -> Putting machine into Hibernate (S4)...") {
 		t.Fatalf("expected Auto-Hibernate log message, got:\n%s", joined)
 	}
 
@@ -487,7 +560,7 @@ func TestHandlePostRunPower_AllDone_AbortsOnDevProcessOrInput(t *testing.T) {
 		if waited || hibernateCalls != 0 {
 			t.Fatalf("expected no wait and no hibernate call, waited=%v calls=%d", waited, hibernateCalls)
 		}
-		if len(logs) == 0 || !strings.Contains(logs[0], "Skipping hibernate because target app is running: Antigravity.exe") {
+		if len(logs) == 0 || !strings.Contains(logs[0], "Skipping hibernate because selected app is running: Antigravity.exe") {
 			t.Fatalf("expected skip reason log, got %v", logs)
 		}
 	})
@@ -519,7 +592,7 @@ func TestHandlePostRunPower_AllDone_AbortsOnDevProcessOrInput(t *testing.T) {
 			t.Fatalf("expected abort on Code.exe, got ok=%v reason=%q calls=%d", ok, reason, hibernateCalls)
 		}
 		joined := strings.Join(logs, "\n")
-		if !strings.Contains(joined, "Aborting hibernate: target app started during wait: Code.exe") {
+		if !strings.Contains(joined, "Aborting hibernate: selected app started during wait: Code.exe") {
 			t.Fatalf("expected abort log for Code.exe, got:\n%s", joined)
 		}
 	})

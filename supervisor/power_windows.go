@@ -4,12 +4,12 @@ package main
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"ms-rewards-supervisor/internal/shared"
 )
 
 var (
@@ -17,12 +17,16 @@ var (
 	modKernel32 = windows.NewLazySystemDLL("kernel32.dll")
 	modPowrProf = windows.NewLazySystemDLL("powrprof.dll")
 
-	procGetLastInputInfo = modUser32.NewProc("GetLastInputInfo")
-	procGetTickCount64   = modKernel32.NewProc("GetTickCount64")
-	procSetSuspendState  = modPowrProf.NewProc("SetSuspendState")
+	procGetLastInputInfo         = modUser32.NewProc("GetLastInputInfo")
+	procGetTickCount64           = modKernel32.NewProc("GetTickCount64")
+	procSetThreadExecutionState  = modKernel32.NewProc("SetThreadExecutionState")
+	procSetSuspendState          = modPowrProf.NewProc("SetSuspendState")
 )
 
 const (
+	esContinuous     uintptr = 0x80000000
+	esSystemRequired uintptr = 0x00000001
+
 	defaultAutoSleepIdleWait          = 10 * time.Second
 	defaultAutoHibernateIdleWait      = 30 * time.Second
 	defaultCircadianHibernateIdleWait = 15 * time.Second
@@ -33,44 +37,23 @@ type lastInputInfo struct {
 	dwTime uint32
 }
 
-// isTargetDevProcess returns true only for Antigravity / Antigravity IDE or VS Code executables.
-func isTargetDevProcess(exeName string) bool {
-	trimmed := strings.TrimSpace(exeName)
-	if trimmed == "" {
-		return false
+// SetSystemAwake keeps Windows awake while the supervisor runs Stage 1-3.
+// MUST only be called from rewards-supervisor.exe, never from rewards-tray.exe.
+func SetSystemAwake() error {
+	ret, _, callErr := procSetThreadExecutionState.Call(esContinuous | esSystemRequired)
+	if ret == 0 {
+		return fmt.Errorf("SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED) failed: %w", callErr)
 	}
-	base := strings.ToLower(strings.TrimSpace(filepath.Base(trimmed)))
-	if strings.Contains(base, "antigravity") {
-		return true
-	}
-	return base == "code.exe" || base == "code - insiders.exe"
+	return nil
 }
 
-// FindBlockedDevProcess scans all running OS processes via CreateToolhelp32Snapshot
-// and returns the executable name if Antigravity / Antigravity IDE or VS Code is running.
-func FindBlockedDevProcess() string {
-	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
-	if err != nil || snap == windows.InvalidHandle {
-		return ""
+// ClearSystemAwake restores normal Windows sleep behavior.
+func ClearSystemAwake() error {
+	ret, _, callErr := procSetThreadExecutionState.Call(esContinuous)
+	if ret == 0 {
+		return fmt.Errorf("SetThreadExecutionState(ES_CONTINUOUS) failed: %w", callErr)
 	}
-	defer windows.CloseHandle(snap)
-
-	var pe windows.ProcessEntry32
-	pe.Size = uint32(unsafe.Sizeof(pe))
-
-	if err := windows.Process32First(snap, &pe); err != nil {
-		return ""
-	}
-	for {
-		exeName := windows.UTF16ToString(pe.ExeFile[:])
-		if isTargetDevProcess(exeName) {
-			return exeName
-		}
-		if err := windows.Process32Next(snap, &pe); err != nil {
-			break
-		}
-	}
-	return ""
+	return nil
 }
 
 // GetSystemIdleDuration returns elapsed duration since the last mouse or keyboard input.
@@ -123,23 +106,42 @@ type AutoSleepDeps struct {
 	CircadianWindow time.Duration
 }
 
-// DefaultAutoSleepDeps returns the production Win32 dependencies for Smart Auto-Sleep and Auto-Hibernate.
+// DefaultAutoSleepDeps returns the production Win32 dependencies without any hardcoded blocked apps.
 func DefaultAutoSleepDeps() AutoSleepDeps {
+	return DefaultAutoSleepDepsForConfig(DefaultConfig())
+}
+
+// DefaultAutoSleepDepsForConfig builds Win32 dependencies driven strictly by data/config.json.
+func DefaultAutoSleepDepsForConfig(cfg Config) AutoSleepDeps {
+	wait := time.Duration(cfg.AutoSleepWaitSec) * time.Second
+	if wait <= 0 {
+		wait = defaultAutoSleepIdleWait
+	}
 	return AutoSleepDeps{
-		FindBlockedProc: FindBlockedDevProcess,
+		FindBlockedProc: func() string {
+			return shared.FindBlockedAppForConfig(cfg)
+		},
 		GetIdle:         GetSystemIdleDuration,
 		SleepWait:       time.Sleep,
 		Suspend:         SuspendSystem,
 		Hibernate:       hibernateSystemFn,
-		IdleWindow:      defaultAutoSleepIdleWait,
-		HibernateWindow: defaultAutoHibernateIdleWait,
-		CircadianWindow: defaultCircadianHibernateIdleWait,
+		IdleWindow:      wait,
+		HibernateWindow: wait,
+		CircadianWindow: wait,
 	}
 }
 
 // ShouldAttemptAutoSleep gates Smart Auto-Sleep strictly on exitCode == 0 and neither --no-sleep nor --dry-run.
 func ShouldAttemptAutoSleep(exitCode int, noSleep bool, dryRun bool) bool {
 	return exitCode == 0 && !noSleep && !dryRun
+}
+
+// PostRunPowerOptions controls power transitions after a supervisor run.
+type PostRunPowerOptions struct {
+	NoSleep   bool
+	DryRun    bool
+	Manual    bool
+	Emergency bool
 }
 
 type powerTransitionConfig struct {
@@ -153,7 +155,7 @@ type powerTransitionConfig struct {
 	errorReason   string
 }
 
-// runIdlePowerTransition enforces the dual condition (no Antigravity/VS Code process AND >= idleWindow mouse/keyboard idle)
+// runIdlePowerTransition enforces configured selected-app blocking (if any) and >= idleWindow input idle
 // before executing the requested power state transition (Sleep S3 or Hibernate S4).
 func runIdlePowerTransition(deps AutoSleepDeps, cfg powerTransitionConfig, logf func(string, ...any)) (bool, string) {
 	if logf == nil {
@@ -161,7 +163,7 @@ func runIdlePowerTransition(deps AutoSleepDeps, cfg powerTransitionConfig, logf 
 	}
 	findProc := deps.FindBlockedProc
 	if findProc == nil {
-		findProc = FindBlockedDevProcess
+		findProc = func() string { return "" }
 	}
 	getIdle := deps.GetIdle
 	if getIdle == nil {
@@ -173,11 +175,11 @@ func runIdlePowerTransition(deps AutoSleepDeps, cfg powerTransitionConfig, logf 
 	}
 
 	if proc := findProc(); proc != "" {
-		logf("%s Skipping %s because target app is running: %s", cfg.tag, cfg.verb, proc)
+		logf("%s Skipping %s because selected app is running: %s", cfg.tag, cfg.verb, proc)
 		return false, proc
 	}
 
-	logf("%s No target dev apps running. Waiting %s to monitor mouse/keyboard input...", cfg.tag, cfg.idleWindow)
+	logf("%s No blocking app running. Waiting %s to monitor mouse/keyboard input...", cfg.tag, cfg.idleWindow)
 	sleepWait(cfg.idleWindow)
 
 	idleDur, err := getIdle()
@@ -192,7 +194,7 @@ func runIdlePowerTransition(deps AutoSleepDeps, cfg powerTransitionConfig, logf 
 	}
 
 	if proc := findProc(); proc != "" {
-		logf("%s Aborting %s: target app started during wait: %s", cfg.tag, cfg.verb, proc)
+		logf("%s Aborting %s: selected app started during wait: %s", cfg.tag, cfg.verb, proc)
 		return false, proc
 	}
 
@@ -204,7 +206,7 @@ func runIdlePowerTransition(deps AutoSleepDeps, cfg powerTransitionConfig, logf 
 	return true, cfg.successReason
 }
 
-// RunAutoSleep enforces the dual condition (no Antigravity/VS Code process AND >= 10s mouse/keyboard idle) before sleeping.
+// RunAutoSleep enforces selected-app blocking (via deps.FindBlockedProc) and >= IdleWindow idle before sleeping.
 func RunAutoSleep(deps AutoSleepDeps, logf func(string, ...any)) (bool, string) {
 	idleWindow := deps.IdleWindow
 	if idleWindow <= 0 {
@@ -233,8 +235,7 @@ func resolveHibernateFn(deps AutoSleepDeps) func() error {
 	return hibernateSystemFn
 }
 
-// RunAutoHibernate enforces the dual condition (no Antigravity/VS Code process AND >= 30s mouse/keyboard idle)
-// before putting the machine into Hibernate (S4) after 100% daily completion.
+// RunAutoHibernate enforces selected-app blocking and >= HibernateWindow idle before hibernating (S4).
 func RunAutoHibernate(deps AutoSleepDeps, logf func(string, ...any)) (bool, string) {
 	idleWindow := deps.HibernateWindow
 	if idleWindow <= 0 {
@@ -245,15 +246,14 @@ func RunAutoHibernate(deps AutoSleepDeps, logf func(string, ...any)) (bool, stri
 		verb:          "hibernate",
 		actionLabel:   "Hibernate",
 		idleWindow:    idleWindow,
-		readyLog:      "[Auto-Hibernate] All daily tasks 100% complete & system idle -> Putting machine into Hibernate (S4)...",
+		readyLog:      "[Auto-Hibernate] System idle -> Putting machine into Hibernate (S4)...",
 		action:        resolveHibernateFn(deps),
 		successReason: "hibernated",
 		errorReason:   "hibernate-error",
 	}, logf)
 }
 
-// RunCircadianHibernate enforces the dual condition (no Antigravity/VS Code process AND >= 15s mouse/keyboard idle)
-// before putting the machine back into Hibernate (S4) when woken outside active hours (07:00-22:30).
+// RunCircadianHibernate enforces selected-app blocking and >= CircadianWindow idle before hibernating outside active hours.
 func RunCircadianHibernate(deps AutoSleepDeps, logf func(string, ...any)) (bool, string) {
 	idleWindow := deps.CircadianWindow
 	if idleWindow <= 0 {
@@ -264,9 +264,77 @@ func RunCircadianHibernate(deps AutoSleepDeps, logf func(string, ...any)) (bool,
 		verb:          "hibernate",
 		actionLabel:   "Hibernate",
 		idleWindow:    idleWindow,
-		readyLog:      "[Auto-Hibernate] Circadian Guard active (outside 07:00 - 22:30) & system idle -> Putting machine into Hibernate (S4)...",
+		readyLog:      "[Auto-Hibernate] Circadian Guard active (outside active hours) & system idle -> Putting machine into Hibernate (S4)...",
 		action:        resolveHibernateFn(deps),
 		successReason: "hibernated",
 		errorReason:   "hibernate-error",
 	}, logf)
+}
+
+// HandlePostRunPowerWithConfig applies the configured Auto-Sleep / Auto-Hibernate policy from data/config.json.
+func HandlePostRunPowerWithConfig(
+	cfg Config,
+	exitCode int,
+	opts PostRunPowerOptions,
+	deps AutoSleepDeps,
+	logf func(string, ...any),
+) (bool, string) {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	if opts.Manual || opts.Emergency || opts.DryRun || opts.NoSleep || !cfg.AutoSleepEnabled {
+		return false, "power-policy-skipped"
+	}
+	if exitCode != 0 && exitCode != 10 {
+		return false, "power-policy-skipped"
+	}
+
+	waitDur := time.Duration(cfg.AutoSleepWaitSec) * time.Second
+	if waitDur <= 0 {
+		waitDur = defaultAutoSleepIdleWait
+	}
+	deps.IdleWindow = waitDur
+	deps.HibernateWindow = waitDur
+	deps.CircadianWindow = waitDur
+
+	mode := strings.ToLower(strings.TrimSpace(cfg.AutoSleepMode))
+	if mode == "hibernate" {
+		if exitCode == 10 {
+			return RunCircadianHibernate(deps, logf)
+		}
+		return RunAutoHibernate(deps, logf)
+	}
+	return RunAutoSleep(deps, logf)
+}
+
+// HandlePostRunPower preserves compatibility with legacy tests while delegating to config-free power rules.
+func HandlePostRunPower(
+	rootDir string,
+	exitCode int,
+	noSleep bool,
+	noHibernate bool,
+	dryRun bool,
+	now time.Time,
+	deps AutoSleepDeps,
+	logf func(string, ...any),
+) (bool, string) {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	if exitCode == 10 {
+		if noHibernate || dryRun {
+			return false, "hibernate-disabled"
+		}
+		return RunCircadianHibernate(deps, logf)
+	}
+	if !ShouldAttemptAutoSleep(exitCode, noSleep, dryRun) {
+		return false, "power-policy-skipped"
+	}
+
+	today := now.Format("2006-01-02")
+	status, matchedToday := readDailyStatus(rootDir, today)
+	if matchedToday && status.AllDone && !noHibernate {
+		return RunAutoHibernate(deps, logf)
+	}
+	return RunAutoSleep(deps, logf)
 }
