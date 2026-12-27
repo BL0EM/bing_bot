@@ -1,3 +1,68 @@
+# Microsoft Rewards Automation Bot — Bản nâng cấp cho **BienLon** (`vodanhntmk/bing_bot`)
+
+> **Bản fork & nâng cấp** từ repo gốc [nguyencongbaongoc/bing_bot](https://github.com/nguyencongbaongoc/bing_bot), được tối ưu và hoàn thiện bởi **vodanhntmk** để chạy ổn định kiến trúc **Phase 9.0 Polyglot**, kết hợp nguồn từ khóa thực tế và điều khiển trực tiếp **Microsoft Rewards Desktop App** qua CDP.
+
+---
+
+## 🚀 Những nâng cấp & thay đổi so với bản gốc
+
+### 1. Kết hợp nguồn từ khóa **Google Trends VN + `words.js`** ([core/planner.py](core/planner.py))
+- Ưu tiên lấy xu hướng nóng theo thời gian thực từ **Google Trends RSS Việt Nam** (`https://trends.google.com/trending/rss?geo=VN`).
+- Trộn trực tiếp với danh sách từ khóa trong `d:\BienLon MS Rewards\words.js` (nếu máy không có file này sẽ tự fallback về Google Trends VN + RSS tin tức VN, không gây lỗi).
+- Vẫn giữ nguyên cơ chế lọc trùng **30 ngày** trong SQLite (`data/rewards.db`) và lọc tương đồng **Jaccard**.
+
+### 2. Tự động kết nối & làm quest trên **Microsoft Rewards Desktop App** ([browser-worker/src/rewards_app.ts](browser-worker/src/rewards_app.ts))
+- **Sửa lỗi timeout cổng CDP `9229`**: bản gốc mở app bằng `explorer.exe shell:AppsFolder\...` nên WebView2 không mở cổng debug `9229`.
+- Bản nâng cấp tự tìm `microsoft-rewards-desktop.exe` trong `C:\Program Files\WindowsApps\Microsoft.24183918CCDA_*` và khởi chạy trực tiếp kèm biến môi trường riêng:
+  ```text
+  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9229
+  ```
+  *(chỉ áp dụng cho tiến trình app, không làm ảnh hưởng biến môi trường toàn hệ thống Windows).*
+- Đã kiểm chứng thực tế: bot tự gắn vào app, mở tab **Earn**, vào **Rewards App weekly Exclusive Quest** và hoàn thành nhiệm vụ cộng điểm trực tiếp.
+
+### 3. Tự lặp cho đến khi **MAX điểm Search (`90/90 PC` & `60/60 Mobile`)** ([run_until_max.ps1](run_until_max.ps1), [run_polyglot.bat](run_polyglot.bat))
+- Bản gốc `run.bat` gọi `runner.py` (Phase 8.6 cũ, không tương thích `core/` mới).
+- Thêm launcher mới **`run_polyglot.bat`** + **`run_until_max.ps1`** chạy đủ chu trình Phase 9.0:
+  1. `core/main.py --phase api-and-plan`
+  2. `node browser-worker/dist/index.js`
+  3. `core/main.py --phase ingest-result`
+- Sau mỗi đợt, tự kiểm tra `data/daily_status.json`:
+  - Chưa max và chạm Cooldown của Microsoft (`exit 20`) → **tự nghỉ 16 phút** rồi chạy đợt tiếp.
+  - Chưa max và không bị Cooldown → nghỉ ngắn **15–25 giây** rồi chạy tiếp.
+  - Cả **PC `90/90`** và **Mobile `60/60`** đều đạt max → **tự dừng**.
+
+### 4. Đọc lại tiến độ search ngay sau bước Mobile ([browser-worker/src/index.ts](browser-worker/src/index.ts))
+- Bổ sung bước đọc lại `pc_cur/pc_max`, `mobile_cur/mobile_max` và `points_after` ngay sau khi hoàn tất lượt search Mobile để phản ánh chính xác tiến độ mới nhất trong `worker_result.json` và `daily_status.json`.
+
+### 5. Hướng dẫn chạy nhanh bản nâng cấp (Phase 9.0 Polyglot)
+```cmd
+# 1. Cài Python dependencies & patchright
+setup.ps1 -SkipLogin -SkipTaskScheduler
+
+# 2. Build TypeScript Browser Worker
+cd browser-worker
+npm install
+npm run build
+cd ..
+
+# 3. Đăng nhập 1 lần (sau đó copy profiles\desktop & profiles\mobile vào profiles\default\)
+.\.venv\Scripts\python.exe setup_login.py --both
+
+# 4. Chạy tự động đến khi MAX điểm search (90/90 PC & 60/60 Mobile)
+run_polyglot.bat --debug    # Hiện trình duyệt để theo dõi
+run_polyglot.bat            # Chạy ngầm
+run_polyglot.bat --once     # Chỉ chạy 1 đợt để test
+```
+
+> **Test riêng app Microsoft Rewards Desktop** (không chạy lại search/web):
+> ```cmd
+> node -e "import('./browser-worker/dist/rewards_app.js').then(async m => { const r = await m.runRewardsAppSweep({ account:'default', rewards_app_cdp_url:'http://127.0.0.1:9229', rewards_app_aumid:'Microsoft.24183918CCDA_8wekyb3d8bbwe!MicrosoftRewards', attempted_app_offers:[], known_points_before:0 }); console.log(JSON.stringify(r, null, 2)); })"
+> ```
+
+---
+
+## Tài liệu gốc (from `nguyencongbaongoc/bing_bot`)
+
 # Microsoft Rewards Dual-Platform Automation Bot (Phase 5 Full Automation)
 
 Hệ thống bot tự động hóa toàn diện Microsoft Rewards hàng ngày, chạy 100% trên Windows PC bằng Python và Playwright với Microsoft Edge nguyên bản. Bot tích hợp đầy đủ chu trình: **Điểm danh & Chuỗi ngày (Streaks) -> Giải Quests & Hoạt động (Activities/Puzzles/AI) -> Tìm kiếm Desktop & Mobile chống Cooldown -> Sổ cái điểm thưởng & Tự động Sleep**.
