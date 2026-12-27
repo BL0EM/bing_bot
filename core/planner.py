@@ -48,7 +48,7 @@ VN_RSS_FEEDS: tuple[str, ...] = (
     "https://news.google.com/rss?hl=vi&gl=VN&ceid=VN:vi",
 )
 
-EXTERNAL_WORDS_JS_PATH = Path(r"d:\BienLon MS Rewards\words.js")
+EXTERNAL_WORDS_JS_PATH = ROOT_DIR / "words.js"
 _EXTERNAL_WORDS_CACHE: Optional[list[str]] = None
 
 
@@ -522,7 +522,7 @@ def generate_queries_for_plan(
         trends_queries = [q for _, q in trends_pairs if q]
         random.shuffle(trends_queries)
 
-        # Primary source 2: External words.js list (d:\BienLon MS Rewards\words.js)
+        # Primary source 2: Bundled words.js list inside repository root
         external_words = _load_external_words_js()
         if external_words:
             random.shuffle(external_words)

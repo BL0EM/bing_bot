@@ -8,7 +8,7 @@
 
 ### 1. Kết hợp nguồn từ khóa **Google Trends VN + `words.js`** ([core/planner.py](core/planner.py))
 - Ưu tiên lấy xu hướng nóng theo thời gian thực từ **Google Trends RSS Việt Nam** (`https://trends.google.com/trending/rss?geo=VN`).
-- Trộn trực tiếp với danh sách từ khóa trong `d:\BienLon MS Rewards\words.js` (nếu máy không có file này sẽ tự fallback về Google Trends VN + RSS tin tức VN, không gây lỗi).
+- Trộn trực tiếp với danh sách từ khóa **`words.js`** đi kèm ngay trong thư mục gốc dự án (chạy tốt trên mọi máy, không phụ thuộc đường dẫn ổ `D:\`).
 - Vẫn giữ nguyên cơ chế lọc trùng **30 ngày** trong SQLite (`data/rewards.db`) và lọc tương đồng **Jaccard**.
 
 ### 2. Tự động kết nối & làm quest trên **Microsoft Rewards Desktop App** ([browser-worker/src/rewards_app.ts](browser-worker/src/rewards_app.ts))
