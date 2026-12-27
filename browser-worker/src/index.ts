@@ -163,6 +163,23 @@ async function main(): Promise<void> {
       const mLaunched = await launchMobileContext(plan.mobile_profile_dir, plan.headless, plan.account);
       mobileCtx = mLaunched.context;
       await runMobileSearch(mobileCtx, mLaunched.page, plan, result);
+      // Read updated PC + Mobile search progress right after Mobile Search finishes
+      if (!mLaunched.page.isClosed()) {
+        const mSnap = await readDailyProgress(mLaunched.page, result.points_after || result.points_before).catch(() => null);
+        if (mSnap) {
+          if (mSnap.found_pc) {
+            result.pc_cur = Math.max(result.pc_cur, mSnap.pc_cur);
+            result.pc_max = mSnap.pc_max;
+          }
+          if (mSnap.found_mobile) {
+            result.mobile_cur = Math.max(result.mobile_cur, mSnap.mobile_cur);
+            result.mobile_max = mSnap.mobile_max;
+          }
+          if (mSnap.balance && mSnap.balance > 0) {
+            result.points_after = Math.max(result.points_after, mSnap.balance);
+          }
+        }
+      }
       await safeCloseContext(mobileCtx, 5000);
       mobileCtx = null;
     }

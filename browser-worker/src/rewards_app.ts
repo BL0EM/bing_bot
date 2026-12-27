@@ -1,4 +1,6 @@
 import { execFile, spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 import { chromium, type Browser, type BrowserContext, type Page } from "patchright";
 import { extractCurrentPoints, sanitizeScrapedPoints } from "./activities.js";
@@ -127,7 +129,54 @@ async function killRewardsDesktopApp(): Promise<void> {
   }
 }
 
-function launchRewardsDesktopApp(aumid: string): void {
+function findRewardsDesktopExe(): string | null {
+  const windowsAppsDir = "C:\\Program Files\\WindowsApps";
+  try {
+    const entries = fs.readdirSync(windowsAppsDir);
+    const matching = entries
+      .filter((name) => name.startsWith("Microsoft.24183918CCDA_") && !name.includes("neutral"))
+      .sort()
+      .reverse();
+    for (const dir of matching) {
+      const candidate = path.join(windowsAppsDir, dir, "microsoft-rewards-desktop.exe");
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  } catch {
+    // WindowsApps may not be listable under some restricted contexts
+  }
+  return null;
+}
+
+function getCdpPort(cdpUrl: string): string {
+  try {
+    const u = new URL(cdpUrl);
+    if (u.port) return u.port;
+  } catch {
+    // ignore
+  }
+  return "9229";
+}
+
+function launchRewardsDesktopApp(aumid: string, cdpUrl: string = DEFAULT_CDP_URL): void {
+  const port = getCdpPort(cdpUrl);
+  const exePath = findRewardsDesktopExe();
+  if (exePath) {
+    log(`[RewardsApp] Spawning ${exePath} with WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=${port}`);
+    const child = spawn(exePath, [], {
+      windowsHide: false,
+      detached: true,
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+      },
+    });
+    child.unref();
+    return;
+  }
+  log(`[RewardsApp] Direct exe not found, falling back to AUMID=${aumid}`);
   const child = spawn("explorer.exe", [`shell:AppsFolder\\${aumid}`], {
     windowsHide: true,
     detached: true,
@@ -787,7 +836,7 @@ export async function runRewardsAppSweep(plan: BatchPlan): Promise<RewardsAppSwe
       }
 
       log(`[RewardsApp] Launching Rewards App via AUMID=${aumid} (launchedByBot=true)...`);
-      launchRewardsDesktopApp(aumid);
+      launchRewardsDesktopApp(aumid, cdpUrl);
       launchedByBot = true;
 
       const ready = await pollCdpForRewardsPage(cdpUrl, 20000);

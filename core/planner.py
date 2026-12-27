@@ -23,7 +23,7 @@ from PIL import Image, ImageOps
 
 from core.api_tasks import run_all_api_tasks
 from core.config import load_config
-from core.query_engine import is_too_similar, normalize_tokens
+from core.query_engine import fetch_google_trends_candidates, is_too_similar, normalize_tokens
 from core.state_db import (
     DEFAULT_DATA_DIR,
     MAX_REWARDS_APP_ATTEMPTS_PER_DAY,
@@ -47,6 +47,37 @@ VN_RSS_FEEDS: tuple[str, ...] = (
     "https://vnexpress.net/rss/so-hoa.rss",
     "https://news.google.com/rss?hl=vi&gl=VN&ceid=VN:vi",
 )
+
+EXTERNAL_WORDS_JS_PATH = Path(r"d:\BienLon MS Rewards\words.js")
+_EXTERNAL_WORDS_CACHE: Optional[list[str]] = None
+
+
+def _load_external_words_js(words_path: Path = EXTERNAL_WORDS_JS_PATH) -> list[str]:
+    """Load keyword list from external words.js (let words = ["...", ...])."""
+    global _EXTERNAL_WORDS_CACHE
+    if _EXTERNAL_WORDS_CACHE is not None and words_path == EXTERNAL_WORDS_JS_PATH:
+        return list(_EXTERNAL_WORDS_CACHE)
+
+    out: list[str] = []
+    try:
+        if words_path.exists() and words_path.is_file():
+            raw = words_path.read_text(encoding="utf-8", errors="ignore")
+            matches = re.findall(r'"((?:[^"\\]|\\.)+)"', raw)
+            seen: set[str] = set()
+            for m in matches:
+                cleaned = m.replace('\\"', '"').replace("\\'", "'").strip()
+                if len(cleaned) < 2 or len(cleaned) > 80:
+                    continue
+                norm = StateDB.normalize_query(cleaned)
+                if norm and norm not in seen:
+                    seen.add(norm)
+                    out.append(cleaned)
+    except Exception:
+        pass
+
+    if words_path == EXTERNAL_WORDS_JS_PATH:
+        _EXTERNAL_WORDS_CACHE = list(out)
+    return out
 
 RSS_CACHE_TTL_SECONDS = 6 * 3600
 RSS_FETCH_TIMEOUT_SECONDS = 5.0
@@ -482,15 +513,29 @@ def generate_queries_for_plan(
         if legacy_q not in forbidden_topic_texts:
             forbidden_topic_texts.append(legacy_q)
 
-    raw_headlines = (
-        list(headlines)
-        if headlines is not None
-        else _fetch_live_vn_headlines(data_dir=data_dir)
-    )
+    raw_headlines: list[str] = []
+    if headlines is not None:
+        raw_headlines = list(headlines)
+    else:
+        # Primary source 1: Google Trends RSS Việt Nam
+        trends_pairs = fetch_google_trends_candidates(geo="VN", limit=15)
+        trends_queries = [q for _, q in trends_pairs if q]
+        random.shuffle(trends_queries)
+
+        # Primary source 2: External words.js list (d:\BienLon MS Rewards\words.js)
+        external_words = _load_external_words_js()
+        if external_words:
+            random.shuffle(external_words)
+            # Mix Google Trends VN + sample from words.js
+            sampled_words = external_words[:120]
+            raw_headlines = trends_queries + sampled_words
+        else:
+            raw_headlines = trends_queries + _fetch_live_vn_headlines(data_dir=data_dir)
+
     cleaned_headlines: list[str] = []
     seen_clean: set[str] = set()
     for raw_h in raw_headlines:
-        cleaned = _clean_rss_headline(raw_h)
+        cleaned = _clean_rss_headline(raw_h) if headlines is not None else " ".join(str(raw_h or "").split()).strip()
         if not cleaned:
             continue
         norm = StateDB.normalize_query(cleaned)
