@@ -29,7 +29,7 @@ $pyExtra = @("--account", $Account)
 if ($DebugMode) { $pyExtra += "--headed" }
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "  MS Rewards Auto-Loop (Run Until Search Max: PC + Mobile)" -ForegroundColor Cyan
+Write-Host "  Cong cu kiem tien tieu vat (Run Until Search Max: PC + Mobile)" -ForegroundColor Cyan
 Write-Host "  Account: $Account | Mode: $(if ($DebugMode) { 'Headed/Debug' } else { 'Headless' }) | Cooldown: ${CooldownMinutes}m" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 

@@ -1,6 +1,6 @@
-# Microsoft Rewards Automation Bot — Bản nâng cấp cho **BienLon** (`vodanhntmk/bing_bot`)
+# Công cụ kiếm tiền tiêu vặt — Bản nâng cấp cho **BienLon** (`vodanhntmk`)
 
-> **Bản fork & nâng cấp** từ repo gốc [nguyencongbaongoc/bing_bot](https://github.com/nguyencongbaongoc/bing_bot), được tối ưu và hoàn thiện bởi **vodanhntmk** để chạy ổn định kiến trúc **Phase 9.0 Polyglot**, kết hợp nguồn từ khóa thực tế và điều khiển trực tiếp **Microsoft Rewards Desktop App** qua CDP.
+> **Bản fork & nâng cấp** từ dự án gốc [nguyencongbaongoc/bing_bot](https://github.com/nguyencongbaongoc/bing_bot), được tối ưu và hoàn thiện bởi **vodanhntmk** để chạy ổn định kiến trúc **Phase 9.0 Polyglot**, kết hợp nguồn từ khóa thực tế và điều khiển trực tiếp **Microsoft Rewards Desktop App** qua CDP.
 
 ---
 
@@ -11,14 +11,14 @@
 - Trộn trực tiếp với danh sách từ khóa **`words.js`** đi kèm ngay trong thư mục gốc dự án (chạy tốt trên mọi máy, không phụ thuộc đường dẫn ổ `D:\`).
 - Vẫn giữ nguyên cơ chế lọc trùng **30 ngày** trong SQLite (`data/rewards.db`) và lọc tương đồng **Jaccard**.
 
-### 2. Tự động kết nối & làm quest trên **Microsoft Rewards Desktop App** ([browser-worker/src/rewards_app.ts](browser-worker/src/rewards_app.ts))
-- **Sửa lỗi timeout cổng CDP `9229`**: bản gốc mở app bằng `explorer.exe shell:AppsFolder\...` nên WebView2 không mở cổng debug `9229`.
-- Bản nâng cấp tự tìm `microsoft-rewards-desktop.exe` trong `C:\Program Files\WindowsApps\Microsoft.24183918CCDA_*` và khởi chạy trực tiếp kèm biến môi trường riêng:
+### 2. Tự động kết nối & làm quest / Keep earning trên **Microsoft Rewards Desktop App** ([browser-worker/src/rewards_app.ts](browser-worker/src/rewards_app.ts))
+- **Tự tìm app qua Windows Registry (`HKCU\...\AppModel\Repository\Packages`)** — không cần quyền Administrator, tự khởi chạy `microsoft-rewards-desktop.exe` kèm biến môi trường riêng:
   ```text
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9229
   ```
   *(chỉ áp dụng cho tiến trình app, không làm ảnh hưởng biến môi trường toàn hệ thống Windows).*
-- Đã kiểm chứng thực tế: bot tự gắn vào app, mở tab **Earn**, vào **Rewards App weekly Exclusive Quest** và hoàn thành nhiệm vụ cộng điểm trực tiếp.
+- **Tự động bỏ qua mượt mà nếu máy chưa cài Microsoft Rewards Desktop App**: nếu máy người dùng không có app này, công cụ sẽ tự bỏ qua bước App mà không báo lỗi hay chờ timeout.
+- **Sửa lỗi quét mục Keep earning**: tự động click và mở trực tiếp các thẻ offer (`Complete this puzzle`, `Do you know the answer?`, ...) để hệ thống ghi nhận cộng điểm.
 
 ### 3. Tự lặp cho đến khi **MAX điểm Search (`90/90 PC` & `60/60 Mobile`)** ([run_until_max.ps1](run_until_max.ps1), [run_polyglot.bat](run_polyglot.bat))
 - Bản gốc `run.bat` gọi `runner.py` (Phase 8.6 cũ, không tương thích `core/` mới).

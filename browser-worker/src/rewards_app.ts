@@ -481,8 +481,8 @@ async function sweepBingCardSection(
           if (rootSel) {
             const foundRoot =
               document.querySelector(rootSel) ||
-              Array.from(document.querySelectorAll("section")).find((s) => {
-                const t = (s.innerText || "").toLowerCase();
+              Array.from(document.querySelectorAll("section, [role='region'], main > div")).find((s) => {
+                const t = ((s as HTMLElement).innerText || "").toLowerCase();
                 return t.includes("keep earning") || t.includes("more activities");
               });
             root = foundRoot || document.querySelector("main") || document;
@@ -509,16 +509,10 @@ async function sweepBingCardSection(
             if (!text) continue;
             if (excludedText.some((kw) => lowerText.includes(kw))) continue;
 
-            const hasCompletedSvg = Array.from(el.querySelectorAll("svg")).some(
-              (svg) =>
-                svg.classList.contains("text-fgCtrlOnImage") &&
-                (svg.classList.contains("size-2") || svg.classList.contains("size-2.5"))
-            );
             const isCompleted =
-              lowerText.includes("completed") ||
+              /\bcompleted\b/i.test(lowerText) ||
               lowerText.includes("hoàn thành") ||
-              hasCompletedSvg ||
-              !!el.querySelector('[class*="check" i]');
+              !!el.querySelector('svg[aria-label*="completed" i], svg[aria-label*="complete" i], [data-testid*="completed" i]');
             if (isCompleted) continue;
 
             const rawTitle = (text.split("\n")[0] || text).trim();
@@ -558,6 +552,16 @@ async function sweepBingCardSection(
       await target.click({ timeout: 3000 }).catch(async () => {
         await target.evaluate((el) => (el as HTMLElement).click());
       });
+      await sleep(randInt(1500, 2200));
+
+      // Also visit external Bing offer URL directly so RewardsDO/offer JS executes and awards points
+      if (candidate.href && /^https?:\/\/(www\.)?bing\.com\//i.test(candidate.href)) {
+        await page.goto(candidate.href, { waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => {});
+        await sleep(randInt(3500, 5000));
+        await page.goto(returnUrl, { waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => {});
+        await installExternalUrlInterceptor(page);
+        await sleep(randInt(1800, 2600));
+      }
       await sleep(randInt(2000, 4000));
     } catch (err) {
       log(
@@ -854,9 +858,15 @@ export async function runRewardsAppSweep(plan: BatchPlan): Promise<RewardsAppSwe
       }
 
       if (!aumid) {
-        const msg = `Rewards App CDP not running at ${cdpUrl} and rewards_app_aumid is empty.`;
-        log(`[RewardsApp] ${msg}`);
-        result.errors.push(msg);
+        log(`[RewardsApp] rewards_app_aumid is empty -> skipping gracefully.`);
+        result.done = true;
+        return result;
+      }
+
+      const installedExe = findRewardsDesktopExe();
+      if (!installedExe) {
+        log(`[RewardsApp] Microsoft Rewards Desktop app not installed on this machine -> skipping gracefully.`);
+        result.done = true;
         return result;
       }
 
@@ -906,9 +916,10 @@ export async function runRewardsAppSweep(plan: BatchPlan): Promise<RewardsAppSwe
     await navigateToEarnTab(page);
     await sweepQuestsAndPunchcards(browser, page, attemptedSet, result.attemptedOffersAdded);
 
-    if (!page.url().includes("/earn")) {
+    if (!page.url().includes("/earn") || page.url().includes("/earn/quest/")) {
       await page.goto(EARN_URL, { waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => {});
-      await sleep(randInt(1800, 2600));
+      await installExternalUrlInterceptor(page);
+      await sleep(randInt(2200, 3000));
     }
 
     const expandBtn = page
