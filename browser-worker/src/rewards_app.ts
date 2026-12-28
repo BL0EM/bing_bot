@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -130,6 +130,31 @@ async function killRewardsDesktopApp(): Promise<void> {
 }
 
 function findRewardsDesktopExe(): string | null {
+  // 1. Primary: query HKCU AppModel registry (works without Admin even when WindowsApps blocks directory listing)
+  try {
+    const out = execFileSync(
+      "reg",
+      [
+        "query",
+        "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages",
+        "/s",
+        "/f",
+        "24183918CCDA",
+      ],
+      { encoding: "utf-8", windowsHide: true, timeout: 5000 }
+    );
+    const match = out.match(/PackageRootFolder\s+REG_SZ\s+(.+)/i);
+    if (match && match[1]) {
+      const candidate = path.join(match[1].trim(), "microsoft-rewards-desktop.exe");
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  } catch {
+    // Fall through to directory scan fallback
+  }
+
+  // 2. Fallback: scan WindowsApps directly (works when running elevated)
   const windowsAppsDir = "C:\\Program Files\\WindowsApps";
   try {
     const entries = fs.readdirSync(windowsAppsDir);
@@ -144,7 +169,7 @@ function findRewardsDesktopExe(): string | null {
       }
     }
   } catch {
-    // WindowsApps may not be listable under some restricted contexts
+    // WindowsApps may not be listable under standard user permissions
   }
   return null;
 }
@@ -839,9 +864,9 @@ export async function runRewardsAppSweep(plan: BatchPlan): Promise<RewardsAppSwe
       launchRewardsDesktopApp(aumid, cdpUrl);
       launchedByBot = true;
 
-      const ready = await pollCdpForRewardsPage(cdpUrl, 20000);
+      const ready = await pollCdpForRewardsPage(cdpUrl, 45000);
       if (!ready) {
-        throw new Error(`Timed out waiting 20000ms for rewards.bing.com page target on ${cdpUrl}/json/list`);
+        throw new Error(`Timed out waiting 45000ms for rewards.bing.com page target on ${cdpUrl}/json/list`);
       }
     }
 
