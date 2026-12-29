@@ -184,24 +184,37 @@ function getCdpPort(cdpUrl: string): string {
   return "9229";
 }
 
+function ensureWebView2CdpPolicy(port: string): void {
+  try {
+    execFileSync(
+      "reg",
+      [
+        "add",
+        "HKCU\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments",
+        "/v",
+        "microsoft-rewards-desktop.exe",
+        "/t",
+        "REG_SZ",
+        "/d",
+        `--remote-debugging-port=${port}`,
+        "/f",
+      ],
+      { windowsHide: true, timeout: 5000 }
+    );
+  } catch (err) {
+    log(
+      `[RewardsApp] Warning: failed to set per-app WebView2 CDP policy: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
+}
+
 function launchRewardsDesktopApp(aumid: string, cdpUrl: string = DEFAULT_CDP_URL): void {
   const port = getCdpPort(cdpUrl);
-  const exePath = findRewardsDesktopExe();
-  if (exePath) {
-    log(`[RewardsApp] Spawning ${exePath} with WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=${port}`);
-    const child = spawn(exePath, [], {
-      windowsHide: false,
-      detached: true,
-      stdio: "ignore",
-      env: {
-        ...process.env,
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
-      },
-    });
-    child.unref();
-    return;
-  }
-  log(`[RewardsApp] Direct exe not found, falling back to AUMID=${aumid}`);
+  // Set per-app WebView2 policy so launching via AUMID keeps Windows Package Identity / SSO (no login prompt)
+  ensureWebView2CdpPolicy(port);
+  log(`[RewardsApp] Launching via AUMID=${aumid} (WebView2 per-app CDP port=${port})`);
   const child = spawn("explorer.exe", [`shell:AppsFolder\\${aumid}`], {
     windowsHide: true,
     detached: true,

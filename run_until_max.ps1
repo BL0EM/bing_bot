@@ -2,7 +2,7 @@ param(
     [string]$Account = "default",
     [switch]$DebugMode,
     [switch]$Once,
-    [int]$CooldownMinutes = 16,
+    [int]$CooldownMinutes = 3,
     [int]$MaxRounds = 25
 )
 
@@ -101,7 +101,7 @@ for ($round = 1; $round -le $MaxRounds; $round++) {
         Write-Host "[COOLDOWN] Phat hien Microsoft Cooldown (exit 20). Nghi $CooldownMinutes phut, chay lai luc $resumeAt..." -ForegroundColor Magenta
         Start-Sleep -Seconds $waitSec
     } else {
-        $shortWait = Get-Random -Minimum 15 -Maximum 26
+        $shortWait = Get-Random -Minimum 8 -Maximum 16
         Write-Host "[NEXT] Chua max diem search. Nghi ${shortWait}s roi chay dot tiep theo..." -ForegroundColor Gray
         Start-Sleep -Seconds $shortWait
     }
