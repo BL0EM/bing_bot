@@ -4,8 +4,10 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -20,29 +22,39 @@ const (
 	wsExToolWindow = 0x00000080
 	wsExNoActivate = 0x08000000
 
-	wmPaint        = 0x000F
-	wmEraseBkgnd   = 0x0014
-	wmActivate     = 0x0006
-	wmMouseMove    = 0x0200
-	wmLButtonDown  = 0x0201
-	wmLButtonUp    = 0x0202
-	wmMouseLeave   = 0x02A3
-	wmKeyDown      = 0x0100
-	waInactive     = 0
+	wmPaint         = 0x000F
+	wmEraseBkgnd    = 0x0014
+	wmActivate      = 0x0006
+	wmMouseActivate = 0x0021
+	wmMouseMove     = 0x0200
+	wmLButtonDown   = 0x0201
+	wmLButtonUp     = 0x0202
+	wmMouseLeave    = 0x02A3
+	wmKeyDown       = 0x0100
+	waInactive      = 0
+	maNoActivate    = 3
 
-	vkReturn = 0x0D
-	vkEscape = 0x1B
-	vkLeft   = 0x25
-	vkUp     = 0x26
-	vkRight  = 0x27
-	vkDown   = 0x28
+	swpNoSize     = 0x0001
+	swpNoZOrder   = 0x0004
+	swpNoActivate = 0x0010
+	diNormal      = 0x0003
+
+	vkLButton = 0x01
+	vkRButton = 0x02
+	vkReturn  = 0x0D
+	vkEscape  = 0x1B
+	vkLeft    = 0x25
+	vkUp      = 0x26
+	vkRight   = 0x27
+	vkDown    = 0x28
 
 	timerOpenSubmenu  = 101
 	timerCloseSubmenu = 102
-	submenuOpenDelay  = 120
-	submenuCloseDelay = 150
+	timerAnimID       = 103
+	glassAnimTickMs   = 15
 
 	dtLeft        = 0x00000000
+	dtCenter      = 0x00000001
 	dtRight       = 0x00000002
 	dtVCenter     = 0x00000004
 	dtSingleLine  = 0x00000020
@@ -52,36 +64,30 @@ const (
 
 	tmeLeave = 0x00000002
 
-	// Windows 11 Dark Mode palette
-	colMenuBgARGB       = 0xFF2B2B2B
-	colMenuBorderARGB   = 0xFF454545
-	colMenuHoverARGB    = 0xFF3A3A3A
-	colMenuDangerARGB   = 0xFF4A2B2B
-	colMenuSepARGB      = 0xFF3E3E3E
-	colMenuTextRGB      = 0xF3F3F3
-	colMenuHintRGB      = 0x9A9A9A
-	colMenuDisabledRGB  = 0x6E6E6E
-	colMenuTextARGB     = 0xFFF3F3F3
-	colMenuHintARGB     = 0xFF9A9A9A
-	colMenuDisabledARGB = 0xFF6E6E6E
+	// Subtle fallback ARGB dot constant kept for compatibility
+	colMenuTextRGB = 0xF5F7FA
 )
 
 var (
-	procBeginPaint           = modUser32UI.NewProc("BeginPaint")
-	procEndPaint             = modUser32UI.NewProc("EndPaint")
-	procInvalidateRect       = modUser32UI.NewProc("InvalidateRect")
-	procGetClientRect        = modUser32UI.NewProc("GetClientRect")
-	procGetWindowRect        = modUser32UI.NewProc("GetWindowRect")
-	procDrawTextW            = modUser32UI.NewProc("DrawTextW")
-	procTrackMouseEvent      = modUser32UI.NewProc("TrackMouseEvent")
-	procLoadCursorW          = modUser32UI.NewProc("LoadCursorW")
-	procCreateCompatibleDC   = modGdi32UI.NewProc("CreateCompatibleDC")
-	procCreateCompatibleBmp  = modGdi32UI.NewProc("CreateCompatibleBitmap")
-	procDeleteDC             = modGdi32UI.NewProc("DeleteDC")
-	procSelectObject         = modGdi32UI.NewProc("SelectObject")
-	procBitBlt               = modGdi32UI.NewProc("BitBlt")
-	procSetBkMode            = modGdi32UI.NewProc("SetBkMode")
-	procSetTextColor         = modGdi32UI.NewProc("SetTextColor")
+	procBeginPaint          = modUser32UI.NewProc("BeginPaint")
+	procEndPaint            = modUser32UI.NewProc("EndPaint")
+	procInvalidateRect      = modUser32UI.NewProc("InvalidateRect")
+	procGetClientRect       = modUser32UI.NewProc("GetClientRect")
+	procGetWindowRect       = modUser32UI.NewProc("GetWindowRect")
+	procSetWindowPos        = modUser32UI.NewProc("SetWindowPos")
+	procGetForegroundWindow = modUser32UI.NewProc("GetForegroundWindow")
+	procGetAsyncKeyState    = modUser32UI.NewProc("GetAsyncKeyState")
+	procDrawIconEx          = modUser32UI.NewProc("DrawIconEx")
+	procDrawTextW           = modUser32UI.NewProc("DrawTextW")
+	procTrackMouseEvent     = modUser32UI.NewProc("TrackMouseEvent")
+	procLoadCursorW         = modUser32UI.NewProc("LoadCursorW")
+	procCreateCompatibleDC  = modGdi32UI.NewProc("CreateCompatibleDC")
+	procCreateCompatibleBmp = modGdi32UI.NewProc("CreateCompatibleBitmap")
+	procDeleteDC            = modGdi32UI.NewProc("DeleteDC")
+	procSelectObject        = modGdi32UI.NewProc("SelectObject")
+	procBitBlt              = modGdi32UI.NewProc("BitBlt")
+	procSetBkMode           = modGdi32UI.NewProc("SetBkMode")
+	procSetTextColor        = modGdi32UI.NewProc("SetTextColor")
 )
 
 type paintStruct struct {
@@ -103,38 +109,113 @@ type trackMouseEventStruct struct {
 type popupLevel struct {
 	hwnd         windows.Handle
 	items        []DarkMenuItem
-	itemRects    []RectI
-	rect         RectI // screen rect
+	itemRects    []RectI // single source of truth for draw, hitTest, hover pill, submenu anchor
+	rect         RectI   // current physical screen rect
+	targetX      int32   // final X after submenu reveal slide
 	width        int32
 	height       int32
 	hoverIdx     int
 	openSubIdx   int
+	openSubLabel string
 	pendingSub   int
 	tracking     bool
 	dpi          uint32
 	padTop       int32
 	checkColW    int32
 	chevronColW  int32
+	surf             *bgraSurface
+	anim             GlassAnimState
+	lastAnimTick     time.Time
+	animRunning      bool
+	closeTimerActive bool
+	closeTimerIsSafe bool
+	lastScreenPt     PointI
+	hasLastMouse     bool
+	backdropMode     string
+}
+
+// DarkPopupOptions configures a dark Acrylic popup menu session.
+type DarkPopupOptions struct {
+	TriggerMsg   string
+	RebuildItems func() []DarkMenuItem
+	ResolveIcon  func(state string) windows.Handle
+	IconRect     *RectI
+	FromTray     bool
 }
 
 type popupSession struct {
-	levels      []*popupLevel
-	fontName    string
-	fontRegular uintptr
-	fontBold    uintptr
-	fontSmall   uintptr
-	dpi         uint32
-	closing     bool
-	owner       windows.Handle
-	onClose     func()
+	levels             []*popupLevel
+	fontDisplay        string
+	fontBody           string
+	fontSmall          string
+	textCache          *textMaskCache
+	dpi                uint32
+	closing            bool
+	refreshing         bool
+	anchorX            int32
+	anchorY            int32
+	originBottom       int32
+	anchorAboveTaskbar bool
+	owner              windows.Handle
+	rebuildItems       func() []DarkMenuItem
+	resolveIcon        func(state string) windows.Handle
+	onClose            func()
 }
 
-var (
-	popupMu        sync.Mutex
-	activePopup    *popupSession
-	popupClassOnce sync.Once
-	popupWndProcCB = syscall.NewCallback(darkPopupWndProc)
+type popupTriggerAction int
+
+const (
+	popupActionOpen popupTriggerAction = iota
+	popupActionIgnore
+	popupActionCloseOnly
 )
+
+const popupDebounceWindow = 180 * time.Millisecond
+
+var (
+	popupMu           sync.Mutex
+	activePopup       *popupSession
+	lastMenuOpenTime  time.Time
+	lastMenuCloseTime time.Time
+	popupClassOnce    sync.Once
+	popupWndProcCB    = syscall.NewCallback(darkPopupWndProc)
+)
+
+func decidePopupTrigger(isOpen bool, now, lastOpen, lastClose time.Time, debounce time.Duration) popupTriggerAction {
+	if isOpen {
+		if !lastOpen.IsZero() && now.Sub(lastOpen) < debounce {
+			return popupActionIgnore
+		}
+		return popupActionCloseOnly
+	}
+	if !lastClose.IsZero() && now.Sub(lastClose) < debounce {
+		return popupActionIgnore
+	}
+	return popupActionOpen
+}
+
+// CheckDarkPopupTrigger determines whether a tray click should open, close, or ignore the popup menu.
+func CheckDarkPopupTrigger(now time.Time) popupTriggerAction {
+	popupMu.Lock()
+	isOpen := activePopup != nil && !activePopup.closing
+	lastOpen := lastMenuOpenTime
+	lastClose := lastMenuCloseTime
+	popupMu.Unlock()
+	return decidePopupTrigger(isOpen, now, lastOpen, lastClose, popupDebounceWindow)
+}
+
+func trayMsgName(msg uint32) string {
+	switch msg {
+	case wmRButtonUp:
+		return "WM_RBUTTONUP"
+	case wmLButtonUp:
+		return "WM_LBUTTONUP"
+	case wmLButtonDblClk:
+		return "WM_LBUTTONDBLCLK"
+	default:
+		return fmt.Sprintf("0x%04X", msg)
+	}
+}
 
 func ensureDarkPopupClass() {
 	popupClassOnce.Do(func() {
@@ -162,70 +243,179 @@ func (s *popupSession) findLevel(hwnd windows.Handle) (int, *popupLevel) {
 	return -1, nil
 }
 
-func (s *popupSession) isOwnWindow(hwnd windows.Handle) bool {
-	if hwnd == 0 {
-		return false
+func (s *popupSession) levelHwnds() []uintptr {
+	out := make([]uintptr, 0, len(s.levels))
+	for _, lvl := range s.levels {
+		if lvl.hwnd != 0 {
+			out = append(out, uintptr(lvl.hwnd))
+		}
 	}
-	idx, _ := s.findLevel(hwnd)
-	return idx >= 0
+	return out
 }
 
-func measureTextWidth(hdc uintptr, font uintptr, text string) int32 {
-	if text == "" {
-		return 0
+// cancelCloseTimersAncestors cancels close timers ONLY on strict ancestor levels (< lvlIdx)
+// while the cursor is interacting inside a child submenu. It must never kill lvlIdx's own close timer.
+func (s *popupSession) cancelCloseTimersAncestors(lvlIdx int) {
+	if lvlIdx <= 0 {
+		return
 	}
-	old := uintptr(0)
-	if font != 0 {
-		old, _, _ = procSelectObject.Call(hdc, font)
+	if lvlIdx > len(s.levels) {
+		lvlIdx = len(s.levels)
 	}
-	var rc RectI
-	ptr, _ := windows.UTF16PtrFromString(text)
-	// DT_CALCRECT = 0x400
-	_, _, _ = procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(ptr)), ^uintptr(0), uintptr(unsafe.Pointer(&rc)), 0x400|dtSingleLine|dtNoPrefix)
-	if old != 0 {
-		_, _, _ = procSelectObject.Call(hdc, old)
+	for i := 0; i < lvlIdx; i++ {
+		if s.levels[i].hwnd != 0 {
+			_, _, _ = procKillTimer.Call(uintptr(s.levels[i].hwnd), timerCloseSubmenu)
+		}
+		s.levels[i].closeTimerActive = false
+		s.levels[i].closeTimerIsSafe = false
 	}
-	return rc.Right - rc.Left
 }
 
-func (s *popupSession) layoutLevel(items []DarkMenuItem, dpi uint32) (*popupLevel, int32, int32) {
-	padTop := scalePx(5, dpi)
-	padBot := scalePx(5, dpi)
-	checkColW := scalePx(26, dpi)
-	chevronColW := scalePx(22, dpi)
-	rightPad := scalePx(12, dpi)
-	minHintGap := scalePx(22, dpi)
-	rowH := scalePx(30, dpi)
-	headerH := scalePx(48, dpi)
-	sepH := scalePx(9, dpi)
+func (s *popupSession) cancelCloseTimersUpTo(lvlIdx int) {
+	if lvlIdx < 0 {
+		return
+	}
+	if lvlIdx >= len(s.levels) {
+		lvlIdx = len(s.levels) - 1
+	}
+	for i := 0; i <= lvlIdx; i++ {
+		if s.levels[i].hwnd != 0 {
+			_, _, _ = procKillTimer.Call(uintptr(s.levels[i].hwnd), timerCloseSubmenu)
+		}
+		s.levels[i].closeTimerActive = false
+		s.levels[i].closeTimerIsSafe = false
+	}
+}
 
-	memDC, _, _ := procCreateCompatibleDC.Call(0)
-	defer procDeleteDC.Call(memDC)
+func isMouseButtonDown() bool {
+	l, _, _ := procGetAsyncKeyState.Call(vkLButton)
+	r, _, _ := procGetAsyncKeyState.Call(vkRButton)
+	return (l&0x8000) != 0 || (r&0x8000) != 0
+}
+
+func (s *popupSession) ensureLevelAnimTimer(lvl *popupLevel) {
+	if lvl == nil || lvl.hwnd == 0 {
+		return
+	}
+	if !lvl.animRunning {
+		lvl.lastAnimTick = time.Now()
+		lvl.animRunning = true
+		_, _, _ = procSetTimer.Call(uintptr(lvl.hwnd), timerAnimID, glassAnimTickMs, 0)
+	}
+}
+
+func (s *popupSession) setPillTarget(lvl *popupLevel, idx int, targetAlpha float64, cursorX float64, immediate bool) {
+	if lvl == nil {
+		return
+	}
+	if targetAlpha > 0 && idx >= 0 && idx < len(lvl.items) {
+		it := lvl.items[idx]
+		if !it.Separator && !it.Header && !it.Disabled {
+			rc := lvl.itemRects[idx]
+			lvl.anim.TargetY = float64(rc.Top + 1)
+			lvl.anim.TargetH = float64(rc.Bottom - rc.Top - 2)
+			lvl.anim.TargetAlpha = targetAlpha
+			if it.Danger {
+				lvl.anim.TargetDanger = 1.0
+			} else {
+				lvl.anim.TargetDanger = 0.0
+			}
+			if cursorX >= 0 {
+				lvl.anim.TargetX = cursorX
+			} else {
+				lvl.anim.TargetX = float64(lvl.width) * 0.5
+			}
+			if immediate {
+				lvl.anim.Initialized = true
+				lvl.anim.CurY = lvl.anim.TargetY
+				lvl.anim.CurH = lvl.anim.TargetH
+				lvl.anim.CurX = lvl.anim.TargetX
+				lvl.anim.CurAlpha = targetAlpha
+				lvl.anim.CurDangerMix = lvl.anim.TargetDanger
+				return
+			}
+			s.ensureLevelAnimTimer(lvl)
+			return
+		}
+	}
+	lvl.anim.TargetAlpha = 0
+	if immediate {
+		lvl.anim.CurAlpha = 0
+		lvl.anim.Initialized = false
+		return
+	}
+	if lvl.anim.Initialized || lvl.anim.RevealProgress < 1.0 {
+		s.ensureLevelAnimTimer(lvl)
+	}
+}
+
+func (s *popupSession) syncLevelPill(lvlIdx int, cursorX float64) {
+	if lvlIdx < 0 || lvlIdx >= len(s.levels) {
+		return
+	}
+	lvl := s.levels[lvlIdx]
+	childHasCursor := lvlIdx+1 < len(s.levels) && s.levels[lvlIdx+1].tracking
+	pillIdx, pillAlpha, _ := ComputeParentPillVisualState(lvl.hoverIdx, lvl.openSubIdx, childHasCursor)
+	s.setPillTarget(lvl, pillIdx, pillAlpha, cursorX, false)
+}
+
+func (s *popupSession) computeLevelLayout(items []DarkMenuItem, dpi uint32, isRoot bool) (rects []RectI, width, height, padTop, checkColW, chevronColW int32) {
+	padTop = scalePx(6, dpi)
+	padBot := scalePx(6, dpi)
+	checkColW = scalePx(28, dpi)
+	chevronColW = scalePx(22, dpi)
+	rightPad := scalePx(14, dpi)
+	minHintGap := scalePx(24, dpi)
+	rowH := scalePx(33, dpi)
+	headerH := scalePx(82, dpi)
+	headerSimpleH := scalePx(52, dpi)
+	sepH := scalePx(10, dpi)
 
 	hasAnySubmenu := false
-	maxContentW := scalePx(200, dpi)
+	maxContentW := scalePx(220, dpi)
+	if isRoot {
+		maxContentW = scalePx(320, dpi)
+	}
+
+	bodyPx := scalePx(13, dpi)
+	smallPx := scalePx(11, dpi)
+	dispPx := scalePx(14, dpi)
 
 	for _, it := range items {
 		if it.Separator {
 			continue
 		}
 		if it.Header {
-			w1 := scalePx(14, dpi) + scalePx(16, dpi) + measureTextWidth(memDC, s.fontBold, it.Label) + scalePx(16, dpi)
-			w2 := scalePx(14, dpi) + measureTextWidth(memDC, s.fontSmall, it.Subtitle) + scalePx(16, dpi)
-			if w1 > maxContentW {
-				maxContentW = w1
-			}
-			if w2 > maxContentW {
-				maxContentW = w2
+			if it.HeaderData != nil {
+				hd := it.HeaderData
+				ptsText := formatPointsComma(hd.Points) + " pts"
+				wTop := scalePx(14, dpi) + scalePx(28, dpi) + scalePx(10, dpi) +
+					s.textCache.measureWidth(s.fontDisplay, dispPx, fwSemiBold, hd.StatusLabel) +
+					scalePx(18, dpi) +
+					s.textCache.measureWidth(s.fontSmall, smallPx, fwSemiBold, ptsText) + scalePx(18, dpi) +
+					scalePx(14, dpi)
+				if wTop > maxContentW {
+					maxContentW = wTop
+				}
+			} else {
+				lead := scalePx(44, dpi)
+				w1 := lead + s.textCache.measureWidth(s.fontDisplay, dispPx, fwSemiBold, it.Label) + scalePx(16, dpi)
+				w2 := lead + s.textCache.measureWidth(s.fontSmall, smallPx, fwNormal, it.Subtitle) + scalePx(16, dpi)
+				if w1 > maxContentW {
+					maxContentW = w1
+				}
+				if w2 > maxContentW {
+					maxContentW = w2
+				}
 			}
 			continue
 		}
-		lw := measureTextWidth(memDC, s.fontRegular, it.Label)
+		lw := s.textCache.measureWidth(s.fontBody, bodyPx, fwMedium, it.Label)
 		hw := int32(0)
 		if it.Hint != "" {
-			hw = minHintGap + measureTextWidth(memDC, s.fontSmall, it.Hint)
+			hw = minHintGap + s.textCache.measureWidth(s.fontSmall, smallPx, fwNormal, it.Hint)
 		}
-		total := checkColW + lw + hw + rightPad
+		total := checkColW + scalePx(2, dpi) + lw + hw + rightPad
 		if len(it.Submenu) > 0 {
 			hasAnySubmenu = true
 			total += chevronColW
@@ -238,16 +428,19 @@ func (s *popupSession) layoutLevel(items []DarkMenuItem, dpi uint32) (*popupLeve
 	if !hasAnySubmenu {
 		chevronColW = scalePx(8, dpi)
 	}
-	maxCap := scalePx(380, dpi)
+	maxCap := scalePx(420, dpi)
 	if maxContentW > maxCap {
 		maxContentW = maxCap
 	}
-	minCap := scalePx(230, dpi)
+	minCap := scalePx(220, dpi)
+	if isRoot {
+		minCap = scalePx(320, dpi)
+	}
 	if maxContentW < minCap {
 		maxContentW = minCap
 	}
 
-	rects := make([]RectI, len(items))
+	rects = make([]RectI, len(items))
 	y := padTop
 	for i, it := range items {
 		var h int32
@@ -255,20 +448,30 @@ func (s *popupSession) layoutLevel(items []DarkMenuItem, dpi uint32) (*popupLeve
 		case it.Separator:
 			h = sepH
 		case it.Header:
-			h = headerH
+			if it.HeaderData != nil {
+				h = headerH
+			} else {
+				h = headerSimpleH
+			}
 		default:
 			h = rowH
 		}
 		rects[i] = RectI{Left: 0, Top: y, Right: maxContentW, Bottom: y + h}
 		y += h
 	}
-	totalH := y + padBot
+	height = y + padBot
+	width = maxContentW
+	return rects, width, height, padTop, checkColW, chevronColW
+}
 
+func (s *popupSession) layoutLevel(items []DarkMenuItem, dpi uint32, isRoot bool) (*popupLevel, int32, int32) {
+	rects, maxContentW, totalH, padTop, checkColW, chevronColW := s.computeLevelLayout(items, dpi, isRoot)
 	return &popupLevel{
 		items:       items,
 		itemRects:   rects,
 		width:       maxContentW,
 		height:      totalH,
+		targetX:     0,
 		hoverIdx:    -1,
 		openSubIdx:  -1,
 		pendingSub:  -1,
@@ -276,6 +479,9 @@ func (s *popupSession) layoutLevel(items []DarkMenuItem, dpi uint32) (*popupLeve
 		padTop:      padTop,
 		checkColW:   checkColW,
 		chevronColW: chevronColW,
+		anim: GlassAnimState{
+			RevealProgress: 1.0,
+		},
 	}, maxContentW, totalH
 }
 
@@ -303,7 +509,16 @@ func (s *popupSession) createLevelWindow(lvl *popupLevel, x, y int32, isSub bool
 	}
 	lvl.hwnd = windows.Handle(hwnd)
 	lvl.rect = RectI{Left: x, Top: y, Right: x + lvl.width, Bottom: y + lvl.height}
-	applyDarkWindowChrome(lvl.hwnd, false)
+	lvl.surf = newBGRASurface(lvl.width, lvl.height)
+
+	mode, hr := applyAcrylicBackdrop(lvl.hwnd, false)
+	if isSub && hr != 0 && mode == "BACKDROP_NONE" {
+		if applySWCAAcrylicFallback(lvl.hwnd) {
+			mode = "SWCA_ACRYLIC_FALLBACK"
+		}
+	}
+	lvl.backdropMode = mode
+
 	// SW_SHOWNA (8) for submenus so root retains keyboard focus; SW_SHOW (5) for root.
 	showCmd := uintptr(5)
 	if isSub {
@@ -322,11 +537,17 @@ func (s *popupSession) closeLevelsFrom(fromIdx int) {
 	}
 	for i := len(s.levels) - 1; i >= fromIdx; i-- {
 		lvl := s.levels[i]
-		_, _, _ = procKillTimer.Call(uintptr(lvl.hwnd), timerOpenSubmenu)
-		_, _, _ = procKillTimer.Call(uintptr(lvl.hwnd), timerCloseSubmenu)
 		if lvl.hwnd != 0 {
+			_, _, _ = procKillTimer.Call(uintptr(lvl.hwnd), timerOpenSubmenu)
+			_, _, _ = procKillTimer.Call(uintptr(lvl.hwnd), timerCloseSubmenu)
+			_, _, _ = procKillTimer.Call(uintptr(lvl.hwnd), timerAnimID)
+			lvl.animRunning = false
 			_, _, _ = procDestroyWindow.Call(uintptr(lvl.hwnd))
 			lvl.hwnd = 0
+		}
+		if lvl.surf != nil {
+			lvl.surf.Destroy()
+			lvl.surf = nil
 		}
 	}
 	if fromIdx < len(s.levels) {
@@ -335,35 +556,117 @@ func (s *popupSession) closeLevelsFrom(fromIdx int) {
 	if fromIdx > 0 && fromIdx-1 < len(s.levels) {
 		parent := s.levels[fromIdx-1]
 		parent.openSubIdx = -1
+		parent.openSubLabel = ""
+		parent.closeTimerActive = false
+		parent.closeTimerIsSafe = false
+		s.syncLevelPill(fromIdx-1, parent.anim.TargetX)
 		_, _, _ = procInvalidateRect.Call(uintptr(parent.hwnd), 0, 0)
 	}
 }
 
-func (s *popupSession) closeAll() {
+func (s *popupSession) closeAllWithReason(reason string, itemLabel string, newHwnd windows.Handle) {
 	if s.closing {
 		return
 	}
 	s.closing = true
+	if reason == "" {
+		reason = "WA_INACTIVE"
+	}
+	itemText := itemLabel
+	if itemText == "" {
+		itemText = "-"
+	}
+	logTrayf("Closed dark popup menu (reason=%s, item=%s, new_hwnd=0x%x)", reason, itemText, uintptr(newHwnd))
 	s.closeLevelsFrom(0)
-	if s.fontRegular != 0 {
-		_, _, _ = procDeleteObject.Call(s.fontRegular)
-		s.fontRegular = 0
-	}
-	if s.fontBold != 0 {
-		_, _, _ = procDeleteObject.Call(s.fontBold)
-		s.fontBold = 0
-	}
-	if s.fontSmall != 0 {
-		_, _, _ = procDeleteObject.Call(s.fontSmall)
-		s.fontSmall = 0
+	if s.textCache != nil {
+		s.textCache.Destroy()
+		s.textCache = nil
 	}
 	popupMu.Lock()
 	if activePopup == s {
 		activePopup = nil
 	}
+	lastMenuCloseTime = time.Now()
 	popupMu.Unlock()
 	if s.onClose != nil {
 		s.onClose()
+	}
+}
+
+func (s *popupSession) refreshInPlace() {
+	if s.closing || s.refreshing || s.rebuildItems == nil || len(s.levels) == 0 {
+		return
+	}
+	s.refreshing = true
+	defer func() { s.refreshing = false }()
+
+	newRootItems := s.rebuildItems()
+	if s.closing || len(s.levels) == 0 {
+		return
+	}
+
+	curItems := newRootItems
+	for i := 0; i < len(s.levels); i++ {
+		lvl := s.levels[i]
+		if i > 0 {
+			parent := s.levels[i-1]
+			matchIdx := MatchSubmenuItemIndex(parent.items, parent.openSubIdx, parent.openSubLabel)
+			if matchIdx < 0 {
+				s.closeLevelsFrom(i)
+				break
+			}
+			parent.openSubIdx = matchIdx
+			parent.openSubLabel = parent.items[matchIdx].Label
+			curItems = parent.items[matchIdx].Submenu
+		}
+
+		rects, newW, newH, padTop, checkColW, chevronColW := s.computeLevelLayout(curItems, lvl.dpi, i == 0)
+		lvl.items = curItems
+		lvl.itemRects = rects
+		lvl.padTop = padTop
+		lvl.checkColW = checkColW
+		lvl.chevronColW = chevronColW
+		if lvl.hoverIdx >= len(curItems) {
+			lvl.hoverIdx = -1
+		}
+		if lvl.pendingSub >= len(curItems) {
+			lvl.pendingSub = -1
+		}
+
+		var newX, newY int32
+		if i == 0 {
+			workArea, _ := getMonitorInfoAndDpiForPoint(s.anchorX, s.anchorY)
+			newX, newY = ComputeAnchoredRootPos(lvl.rect, s.anchorAboveTaskbar, newW, newH, workArea)
+		} else {
+			workArea, _ := getMonitorInfoAndDpiForPoint(lvl.rect.Left, lvl.rect.Top)
+			newX, newY = ComputeAnchoredSubmenuPos(RectI{Left: lvl.targetX, Top: lvl.rect.Top, Right: lvl.targetX + lvl.width, Bottom: lvl.rect.Bottom}, newW, newH, workArea)
+		}
+
+		if newX != lvl.rect.Left || newY != lvl.rect.Top || newW != lvl.width || newH != lvl.height {
+			_, _, _ = procSetWindowPos.Call(
+				uintptr(lvl.hwnd),
+				0,
+				uintptr(uint32(newX)),
+				uintptr(uint32(newY)),
+				uintptr(uint32(newW)),
+				uintptr(uint32(newH)),
+				swpNoZOrder|swpNoActivate,
+			)
+			lvl.width = newW
+			lvl.height = newH
+			lvl.targetX = newX
+			lvl.rect = RectI{Left: newX, Top: newY, Right: newX + newW, Bottom: newY + newH}
+			if lvl.surf != nil {
+				lvl.surf.EnsureSize(newW, newH)
+			}
+			if i == 0 {
+				s.originBottom = lvl.rect.Bottom
+			}
+		}
+
+		// Keep single sliding glass pill aligned to updated itemRects without jumping.
+		s.syncLevelPill(i, lvl.anim.TargetX)
+		_, _, _ = procInvalidateRect.Call(uintptr(lvl.hwnd), 0, 0)
 	}
 }
 
@@ -385,7 +688,7 @@ func (s *popupSession) openSubmenu(parentIdx int, itemIdx int, focusFirst bool) 
 
 	s.closeLevelsFrom(parentIdx + 1)
 
-	lvl, subW, subH := s.layoutLevel(it.Submenu, s.dpi)
+	lvl, subW, subH := s.layoutLevel(it.Submenu, s.dpi, false)
 	ir := parent.itemRects[itemIdx]
 	screenItem := RectI{
 		Left:   parent.rect.Left + ir.Left,
@@ -393,25 +696,168 @@ func (s *popupSession) openSubmenu(parentIdx int, itemIdx int, focusFirst bool) 
 		Right:  parent.rect.Left + ir.Right,
 		Bottom: parent.rect.Top + ir.Bottom,
 	}
-	workArea := getMonitorWorkAreaForPoint(parent.rect.Left, parent.rect.Top)
-	gap := scalePx(3, s.dpi)
-	x, y := ComputeSubmenuPos(parent.rect, screenItem, subW, subH, lvl.padTop, gap, workArea)
+	workArea, _ := getMonitorInfoAndDpiForPoint(parent.rect.Left, parent.rect.Top)
+	gap := int32(4)
+	x, y := ComputeSubmenuPosWithMargin(parent.rect, screenItem, subW, subH, lvl.padTop, gap, 8, workArea)
 
-	if !s.createLevelWindow(lvl, x, y, true) {
+	// Submenu reveal slide: start 10px shifted from final targetX toward parent side.
+	revealDir := 1.0
+	if x < parent.rect.Left {
+		revealDir = -1.0
+	}
+	startX := x - int32(math.Round(10.0*revealDir))
+	lvl.targetX = x
+	lvl.anim.RevealProgress = 0.0
+	lvl.anim.RevealDir = revealDir
+
+	if !s.createLevelWindow(lvl, startX, y, true) {
 		return
 	}
 	if focusFirst {
 		for i, sub := range lvl.items {
 			if !sub.Separator && !sub.Header && !sub.Disabled {
 				lvl.hoverIdx = i
+				s.setPillTarget(lvl, i, 1.0, float64(lvl.width)*0.5, true)
 				break
 			}
 		}
 	}
 	parent.openSubIdx = itemIdx
+	parent.openSubLabel = it.Label
+	parent.closeTimerActive = false
+	parent.closeTimerIsSafe = false
 	s.levels = append(s.levels, lvl)
+	s.ensureLevelAnimTimer(lvl)
+
+	logTrayf("Opened dark submenu (label=%s, parentRowY=%d, sub=(%d,%d,%d,%d), backdrop=%s)",
+		it.Label, screenItem.Top, x, y, subW, subH, lvl.backdropMode)
+
 	_, _, _ = procInvalidateRect.Call(uintptr(parent.hwnd), 0, 0)
 	_, _, _ = procInvalidateRect.Call(uintptr(lvl.hwnd), 0, 0)
+}
+
+func (s *popupSession) paintHeaderCard(surf *bgraSurface, lvl *popupLevel, rc RectI, it DarkMenuItem, alphaScale float64) {
+	hd := it.HeaderData
+	dpi := lvl.dpi
+	cardPadX := scalePx(8, dpi)
+	card := RectI{
+		Left:   rc.Left + cardPadX,
+		Top:    rc.Top + scalePx(2, dpi),
+		Right:  rc.Right - cardPadX,
+		Bottom: rc.Bottom - scalePx(4, dpi),
+	}
+	radius := float64(scalePx(8, dpi))
+	surf.fillRoundedRect(card, radius, 255, 255, 255, uint8(math.Round(14*alphaScale)))
+	surf.drawRoundedRectBorder(card, radius, 1.0, 255, 255, 255, uint8(math.Round(31*alphaScale)))
+
+	innerPad := scalePx(10, dpi)
+	logoSz := scalePx(22, dpi)
+	if dpi >= 120 {
+		logoSz = scalePx(26, dpi)
+	}
+	logoX := card.Left + innerPad
+	logoY := card.Top + innerPad
+
+	if sp := getBingLogoSprite(hd.IconState, logoSz); sp != nil {
+		surf.blitSpritePremul(sp, logoX, logoY, alphaScale)
+	}
+
+	// Row 1: bold status label + right-aligned emerald points pill
+	ptsText := formatPointsComma(hd.Points) + " pts"
+	smallPx := scalePx(11, dpi)
+	dispPx := scalePx(14, dpi)
+	ptsTextW := s.textCache.measureWidth(s.fontSmall, smallPx, fwSemiBold, ptsText)
+	pillH := scalePx(21, dpi)
+	pillPadX := scalePx(8, dpi)
+	pillW := ptsTextW + pillPadX*2
+	pillRc := RectI{
+		Left:   card.Right - innerPad - pillW,
+		Top:    card.Top + innerPad + (logoSz-pillH)/2,
+		Right:  card.Right - innerPad,
+		Bottom: card.Top + innerPad + (logoSz-pillH)/2 + pillH,
+	}
+	surf.fillRoundedRect(pillRc, float64(pillH)*0.5, 52, 211, 153, uint8(math.Round(41*alphaScale)))
+	surf.drawRoundedRectBorder(pillRc, float64(pillH)*0.5, 1.0, 52, 211, 153, uint8(math.Round(87*alphaScale)))
+	drawCrispTextBGRA(surf, s.textCache, s.fontSmall, smallPx, fwSemiBold, ptsText, pillRc, dtCenter|dtVCenter, 0x86, 0xEF, 0xAC, uint8(math.Round(255*alphaScale)))
+
+	titleRc := RectI{
+		Left:   logoX + logoSz + scalePx(9, dpi),
+		Top:    card.Top + innerPad - scalePx(1, dpi),
+		Right:  pillRc.Left - scalePx(8, dpi),
+		Bottom: card.Top + innerPad + logoSz + scalePx(1, dpi),
+	}
+	drawCrispTextBGRA(surf, s.textCache, s.fontDisplay, dispPx, fwSemiBold, hd.StatusLabel, titleRc, dtLeft|dtVCenter, 0xF5, 0xF7, 0xFA, uint8(math.Round(255*alphaScale)))
+
+	// Row 2: 3 micro progress bars (PC, Mob, Edge) + 2 micro status chips (VS, App)
+	row2Top := card.Top + innerPad + logoSz + scalePx(10, dpi)
+	microPx := scalePx(10, dpi)
+	chipH := scalePx(19, dpi)
+	chipGap := scalePx(5, dpi)
+
+	vsText := "VS ✗"
+	if hd.VSDone {
+		vsText = "VS ✓"
+	}
+	appText := "App ✗"
+	if hd.AppDone {
+		appText = "App ✓"
+	}
+	vsW := s.textCache.measureWidth(s.fontSmall, microPx, fwSemiBold, vsText) + scalePx(10, dpi)
+	appW := s.textCache.measureWidth(s.fontSmall, microPx, fwSemiBold, appText) + scalePx(10, dpi)
+	chipsRight := card.Right - innerPad
+	appRc := RectI{Left: chipsRight - appW, Top: row2Top + scalePx(3, dpi), Right: chipsRight, Bottom: row2Top + scalePx(3, dpi) + chipH}
+	vsRc := RectI{Left: appRc.Left - chipGap - vsW, Top: appRc.Top, Right: appRc.Left - chipGap, Bottom: appRc.Bottom}
+
+	drawMicroChip := func(crc RectI, text string, done bool) {
+		r := float64(crc.Bottom-crc.Top) * 0.5
+		if done {
+			surf.fillRoundedRect(crc, r, 52, 211, 153, uint8(math.Round(38*alphaScale)))
+			surf.drawRoundedRectBorder(crc, r, 1.0, 52, 211, 153, uint8(math.Round(80*alphaScale)))
+			drawCrispTextBGRA(surf, s.textCache, s.fontSmall, microPx, fwSemiBold, text, crc, dtCenter|dtVCenter, 0x86, 0xEF, 0xAC, uint8(math.Round(250*alphaScale)))
+		} else {
+			surf.fillRoundedRect(crc, r, 255, 255, 255, uint8(math.Round(18*alphaScale)))
+			surf.drawRoundedRectBorder(crc, r, 1.0, 255, 255, 255, uint8(math.Round(34*alphaScale)))
+			drawCrispTextBGRA(surf, s.textCache, s.fontSmall, microPx, fwMedium, text, crc, dtCenter|dtVCenter, 0xA3, 0xAC, 0xB9, uint8(math.Round(235*alphaScale)))
+		}
+	}
+	drawMicroChip(vsRc, vsText, hd.VSDone)
+	drawMicroChip(appRc, appText, hd.AppDone)
+
+	barsLeft := card.Left + innerPad
+	barsRight := vsRc.Left - scalePx(10, dpi)
+	barGap := scalePx(8, dpi)
+	availW := barsRight - barsLeft - barGap*2
+	barW := availW / 3
+	if barW < scalePx(34, dpi) {
+		barW = scalePx(34, dpi)
+	}
+	barH := scalePx(3, dpi)
+	if barH < 3 {
+		barH = 3
+	}
+
+	type barSpec struct {
+		lbl string
+		cur int
+		max int
+	}
+	bars := [3]barSpec{
+		{fmt.Sprintf("PC %d/%d", hd.PCCur, hd.PCMax), hd.PCCur, hd.PCMax},
+		{fmt.Sprintf("Mob %d/%d", hd.MobileCur, hd.MobileMax), hd.MobileCur, hd.MobileMax},
+		{fmt.Sprintf("Edge %d/%d", hd.EdgeMin, hd.EdgeMax), hd.EdgeMin, hd.EdgeMax},
+	}
+	bx := barsLeft
+	for _, b := range bars {
+		pct := 0.0
+		if b.max > 0 {
+			pct = float64(b.cur) / float64(b.max)
+		}
+		lblRc := RectI{Left: bx, Top: row2Top - scalePx(1, dpi), Right: bx + barW, Bottom: row2Top + scalePx(13, dpi)}
+		drawCrispTextBGRA(surf, s.textCache, s.fontSmall, microPx, fwNormal, b.lbl, lblRc, dtLeft|dtVCenter, 0xC8, 0xCF, 0xDA, uint8(math.Round(240*alphaScale)))
+		trackRc := RectI{Left: bx, Top: row2Top + scalePx(16, dpi), Right: bx + barW, Bottom: row2Top + scalePx(16, dpi) + barH}
+		surf.fillProgressBar(trackRc, pct)
+		bx += barW + barGap
+	}
 }
 
 func (s *popupSession) paintLevel(lvl *popupLevel) {
@@ -423,133 +869,130 @@ func (s *popupSession) paintLevel(lvl *popupLevel) {
 	defer procEndPaint.Call(uintptr(lvl.hwnd), uintptr(unsafe.Pointer(&ps)))
 
 	w, h := lvl.width, lvl.height
-	memDC, _, _ := procCreateCompatibleDC.Call(hdc)
-	defer procDeleteDC.Call(memDC)
-	bmp, _, _ := procCreateCompatibleBmp.Call(hdc, uintptr(uint32(w)), uintptr(uint32(h)))
-	if bmp == 0 {
+	if lvl.surf == nil {
+		lvl.surf = newBGRASurface(w, h)
+	}
+	if !lvl.surf.EnsureSize(w, h) {
 		return
 	}
-	defer procDeleteObject.Call(bmp)
-	oldBmp, _, _ := procSelectObject.Call(memDC, bmp)
-	defer procSelectObject.Call(memDC, oldBmp)
+	surf := lvl.surf
+	dpi := lvl.dpi
 
-	// Stage 1: GDI+ antialiased background, hover pills, separators, dots, checkmarks, chevrons
-	var g uintptr
-	if st, _, _ := procGdipCreateFromHDC.Call(memDC, uintptr(unsafe.Pointer(&g))); st == 0 && g != 0 {
-		_, _, _ = procGdipSetSmoothingMode.Call(g, gpSmoothingAntiAlias)
-		_, _, _ = procGdipSetPixelOffsetMode.Call(g, gpPixelOffsetHalf)
-		_, _, _ = procGdipGraphicsClear.Call(g, colMenuBgARGB)
-		// Subtle inner border aligned with DWM border
-		gpDrawRoundedRectBorder(g, colMenuBgARGB, colMenuBorderARGB, 0, 0, w, h, scalePx(8, lvl.dpi))
-
-		pillInset := scalePx(4, lvl.dpi)
-		pillRadius := scalePx(5, lvl.dpi)
-		sepInset := scalePx(10, lvl.dpi)
-
-		for i, it := range lvl.items {
-			rc := lvl.itemRects[i]
-			if it.Separator {
-				midY := (rc.Top + rc.Bottom) / 2
-				gpFillRect(g, colMenuSepARGB, sepInset, midY, w-sepInset*2, 1)
-				continue
-			}
-			if it.Header {
-				if it.DotARGB != 0 {
-					dotR := scalePx(4, lvl.dpi)
-					gpFillCircle(g, it.DotARGB, scalePx(16, lvl.dpi), rc.Top+scalePx(16, lvl.dpi), dotR)
-				}
-				continue
-			}
-			if !it.Disabled && (i == lvl.hoverIdx || i == lvl.openSubIdx) {
-				hoverCol := uint32(colMenuHoverARGB)
-				if it.Danger {
-					hoverCol = colMenuDangerARGB
-				}
-				gpFillRoundedRect(g, hoverCol, pillInset, rc.Top+1, w-pillInset*2, rc.Bottom-rc.Top-2, pillRadius)
-			}
-			if it.Checked {
-				chkCol := uint32(colMenuTextARGB)
-				if it.Disabled {
-					chkCol = colMenuDisabledARGB
-				}
-				chkSz := scalePx(12, lvl.dpi)
-				chkX := (lvl.checkColW - chkSz) / 2 + scalePx(2, lvl.dpi)
-				chkY := rc.Top + (rc.Bottom-rc.Top-chkSz)/2
-				drawCheckmarkVector(g, chkCol, chkX, chkY, chkSz, float64(scalePx(16, lvl.dpi))/10.0)
-			}
-			if len(it.Submenu) > 0 {
-				chevCol := uint32(colMenuHintARGB)
-				if it.Disabled {
-					chevCol = colMenuDisabledARGB
-				}
-				chevSz := scalePx(11, lvl.dpi)
-				chevX := w - lvl.chevronColW + scalePx(4, lvl.dpi)
-				chevY := rc.Top + (rc.Bottom-rc.Top-chevSz)/2
-				drawChevronRightVector(g, chevCol, chevX, chevY, chevSz, float64(scalePx(14, lvl.dpi))/10.0)
-			}
-		}
-		_, _, _ = procGdipDeleteGraphics.Call(g)
+	// Subtle reveal opacity when a submenu first slides open
+	alphaScale := 1.0
+	if lvl.anim.RevealProgress < 1.0 {
+		e := revealEaseCubic(lvl.anim.RevealProgress)
+		alphaScale = 0.25 + 0.75*e
 	}
 
-	// Stage 2: Native ClearType GDI text (razor-sharp Vietnamese diacritics)
-	_, _, _ = procSetBkMode.Call(memDC, transparentBk)
+	// Translucent dark frosted glass tint (#242830 @ ~180 -> #181A20 @ ~196)
+	topA := uint8(math.Round(180.0 * alphaScale))
+	botA := uint8(math.Round(196.0 * alphaScale))
+	surf.fillGlassBackground(0x24, 0x28, 0x30, topA, 0x18, 0x1A, 0x20, botA)
+
+	// 1px specular outer glass border fading vertically
+	outerR := float64(scalePx(8, dpi))
+	surf.drawSpecularOuterBorder(outerR, uint8(math.Round(51*alphaScale)), uint8(math.Round(18*alphaScale)))
+
+	pillInset := scalePx(5, dpi)
+	pillRadius := float64(scalePx(7, dpi))
+	sepInset := scalePx(12, dpi)
+
+	// Single dynamic liquid-glass pill under cursor (no second static glass box on openSubIdx)
+	if lvl.anim.CurAlpha > 0.01 && lvl.anim.CurH > 2 {
+		pr := RectI{
+			Left:   pillInset,
+			Top:    int32(math.Round(lvl.anim.CurY)),
+			Right:  w - pillInset,
+			Bottom: int32(math.Round(lvl.anim.CurY + lvl.anim.CurH)),
+		}
+		surf.drawGlassPill(pr, pillRadius, lvl.anim.CurX, lvl.anim.CurAlpha*alphaScale, lvl.anim.CurDangerMix)
+	}
+
+	bodyPx := scalePx(13, dpi)
+	smallPx := scalePx(11, dpi)
+	dispPx := scalePx(14, dpi)
+
 	for i, it := range lvl.items {
-		if it.Separator {
-			continue
-		}
 		rc := lvl.itemRects[i]
+		if it.Separator {
+			midY := (rc.Top + rc.Bottom) / 2
+			surf.drawSeparatorLine(sepInset, w-sepInset, midY)
+			continue
+		}
 		if it.Header {
-			titleX := scalePx(14, lvl.dpi)
-			if it.DotARGB != 0 {
-				titleX = scalePx(27, lvl.dpi)
-			}
-			r1 := RectI{Left: titleX, Top: rc.Top + scalePx(6, lvl.dpi), Right: w - scalePx(12, lvl.dpi), Bottom: rc.Top + scalePx(26, lvl.dpi)}
-			oldF, _, _ := procSelectObject.Call(memDC, s.fontBold)
-			_, _, _ = procSetTextColor.Call(memDC, rgbToColorRef(colMenuTextRGB))
-			p1, _ := windows.UTF16PtrFromString(it.Label)
-			_, _, _ = procDrawTextW.Call(memDC, uintptr(unsafe.Pointer(p1)), ^uintptr(0), uintptr(unsafe.Pointer(&r1)), dtLeft|dtVCenter|dtSingleLine|dtNoPrefix|dtEndEllipsis)
-			_, _, _ = procSelectObject.Call(memDC, oldF)
-
-			if it.Subtitle != "" {
-				r2 := RectI{Left: scalePx(14, lvl.dpi), Top: rc.Top + scalePx(25, lvl.dpi), Right: w - scalePx(12, lvl.dpi), Bottom: rc.Bottom - scalePx(4, lvl.dpi)}
-				oldF2, _, _ := procSelectObject.Call(memDC, s.fontSmall)
-				_, _, _ = procSetTextColor.Call(memDC, rgbToColorRef(colMenuHintRGB))
-				p2, _ := windows.UTF16PtrFromString(it.Subtitle)
-				_, _, _ = procDrawTextW.Call(memDC, uintptr(unsafe.Pointer(p2)), ^uintptr(0), uintptr(unsafe.Pointer(&r2)), dtLeft|dtVCenter|dtSingleLine|dtNoPrefix|dtEndEllipsis)
-				_, _, _ = procSelectObject.Call(memDC, oldF2)
+			if it.HeaderData != nil {
+				s.paintHeaderCard(surf, lvl, rc, it, alphaScale)
+			} else {
+				logoSz := scalePx(20, dpi)
+				logoX := scalePx(12, dpi)
+				logoY := rc.Top + (rc.Bottom-rc.Top-logoSz)/2
+				if sp := getBingLogoSprite(it.HeaderIconState, logoSz); sp != nil {
+					surf.blitSpritePremul(sp, logoX, logoY, alphaScale)
+				}
+				titleRc := RectI{Left: scalePx(40, dpi), Top: rc.Top + scalePx(6, dpi), Right: w - scalePx(12, dpi), Bottom: rc.Top + scalePx(26, dpi)}
+				drawCrispTextBGRA(surf, s.textCache, s.fontDisplay, dispPx, fwSemiBold, it.Label, titleRc, dtLeft|dtVCenter, 0xF5, 0xF7, 0xFA, uint8(math.Round(255*alphaScale)))
+				if it.Subtitle != "" {
+					subRc := RectI{Left: scalePx(40, dpi), Top: rc.Top + scalePx(26, dpi), Right: w - scalePx(12, dpi), Bottom: rc.Bottom - scalePx(4, dpi)}
+					drawCrispTextBGRA(surf, s.textCache, s.fontSmall, smallPx, fwNormal, it.Subtitle, subRc, dtLeft|dtVCenter, 0xA3, 0xAC, 0xB9, uint8(math.Round(235*alphaScale)))
+				}
 			}
 			continue
 		}
 
-		labelCol := uint32(colMenuTextRGB)
-		hintCol := uint32(colMenuHintRGB)
+		// Checkmark (emerald tint when enabled/checked)
+		if it.Checked {
+			chkR, chkG, chkB := uint8(0x6E), uint8(0xE7), uint8(0xB7)
+			chkA := uint8(math.Round(255 * alphaScale))
+			if it.Disabled {
+				chkR, chkG, chkB = 0x6B, 0x72, 0x80
+			}
+			chkSz := scalePx(13, dpi)
+			chkX := (lvl.checkColW-chkSz)/2 + scalePx(3, dpi)
+			chkY := rc.Top + (rc.Bottom-rc.Top-chkSz)/2
+			surf.drawCheckmarkAA(chkX, chkY, chkSz, chkR, chkG, chkB, chkA)
+		}
+
+		// Submenu chevron (subtle cyan #38BDF8 accent while its submenu is open — no ghost box)
+		if len(it.Submenu) > 0 {
+			cr, cg, cb := uint8(0xA3), uint8(0xAC), uint8(0xB9)
+			ca := uint8(math.Round(240 * alphaScale))
+			if it.Disabled {
+				cr, cg, cb = 0x6B, 0x72, 0x80
+			} else if i == lvl.openSubIdx {
+				cr, cg, cb = 0x38, 0xBD, 0xF8
+				ca = uint8(math.Round(255 * alphaScale))
+			}
+			chevSz := scalePx(11, dpi)
+			chevX := w - lvl.chevronColW + scalePx(3, dpi)
+			chevY := rc.Top + (rc.Bottom-rc.Top-chevSz)/2
+			surf.drawChevronRightAA(chevX, chevY, chevSz, cr, cg, cb, ca)
+		}
+
+		// Text colors (#F5F7FA primary, #A3ACB9 hint, #6B7280 disabled, soft red on danger hover)
+		lr, lg, lb := uint8(0xF5), uint8(0xF7), uint8(0xFA)
+		hr, hg, hb := uint8(0xA3), uint8(0xAC), uint8(0xB9)
+		if it.Danger && i == lvl.hoverIdx && !it.Disabled {
+			lr, lg, lb = 0xFC, 0xA5, 0xA5
+		}
 		if it.Disabled {
-			labelCol = colMenuDisabledRGB
-			hintCol = colMenuDisabledRGB
+			lr, lg, lb = 0x6B, 0x72, 0x80
+			hr, hg, hb = 0x6B, 0x72, 0x80
 		}
 
-		rightLimit := w - lvl.chevronColW - scalePx(6, lvl.dpi)
+		rightLimit := w - lvl.chevronColW - scalePx(6, dpi)
 		if it.Hint != "" {
-			hintW := measureTextWidth(memDC, s.fontSmall, it.Hint) + scalePx(6, lvl.dpi)
+			hintW := s.textCache.measureWidth(s.fontSmall, smallPx, fwNormal, it.Hint) + scalePx(6, dpi)
 			hintRect := RectI{Left: rightLimit - hintW, Top: rc.Top, Right: rightLimit, Bottom: rc.Bottom}
-			oldFH, _, _ := procSelectObject.Call(memDC, s.fontSmall)
-			_, _, _ = procSetTextColor.Call(memDC, rgbToColorRef(hintCol))
-			ph, _ := windows.UTF16PtrFromString(it.Hint)
-			_, _, _ = procDrawTextW.Call(memDC, uintptr(unsafe.Pointer(ph)), ^uintptr(0), uintptr(unsafe.Pointer(&hintRect)), dtRight|dtVCenter|dtSingleLine|dtNoPrefix)
-			_, _, _ = procSelectObject.Call(memDC, oldFH)
-			rightLimit -= hintW + scalePx(10, lvl.dpi)
+			drawCrispTextBGRA(surf, s.textCache, s.fontSmall, smallPx, fwNormal, it.Hint, hintRect, dtRight|dtVCenter, hr, hg, hb, uint8(math.Round(245*alphaScale)))
+			rightLimit -= hintW + scalePx(10, dpi)
 		}
 
-		lblRect := RectI{Left: lvl.checkColW + scalePx(2, lvl.dpi), Top: rc.Top, Right: rightLimit, Bottom: rc.Bottom}
-		oldFL, _, _ := procSelectObject.Call(memDC, s.fontRegular)
-		_, _, _ = procSetTextColor.Call(memDC, rgbToColorRef(labelCol))
-		pl, _ := windows.UTF16PtrFromString(it.Label)
-		_, _, _ = procDrawTextW.Call(memDC, uintptr(unsafe.Pointer(pl)), ^uintptr(0), uintptr(unsafe.Pointer(&lblRect)), dtLeft|dtVCenter|dtSingleLine|dtNoPrefix|dtEndEllipsis)
-		_, _, _ = procSelectObject.Call(memDC, oldFL)
+		lblRect := RectI{Left: lvl.checkColW + scalePx(2, dpi), Top: rc.Top, Right: rightLimit, Bottom: rc.Bottom}
+		drawCrispTextBGRA(surf, s.textCache, s.fontBody, bodyPx, fwMedium, it.Label, lblRect, dtLeft|dtVCenter, lr, lg, lb, uint8(math.Round(255*alphaScale)))
 	}
 
-	// SRCCOPY = 0x00CC0020
-	_, _, _ = procBitBlt.Call(hdc, 0, 0, uintptr(uint32(w)), uintptr(uint32(h)), memDC, 0, 0, 0x00CC0020)
+	surf.BlitTo(hdc)
 }
 
 func hitTestLevel(lvl *popupLevel, my int32) int {
@@ -579,9 +1022,16 @@ func darkPopupWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	switch msg {
 	case wmEraseBkgnd:
 		return 1
+	case wmDpiChanged:
+		// Prevent double-scaling while popup is already laid out in target monitor physical pixels.
+		return 0
 	case wmPaint:
 		sess.paintLevel(lvl)
 		return 0
+	case wmMouseActivate:
+		if lvlIdx > 0 {
+			return maNoActivate
+		}
 	case wmMouseMove:
 		if !lvl.tracking {
 			tme := trackMouseEventStruct{
@@ -592,43 +1042,116 @@ func darkPopupWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 			_, _, _ = procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
 			lvl.tracking = true
 		}
-		// Cancel any pending close timer on ancestor levels while cursor is inside this submenu.
-		for i := 0; i < lvlIdx; i++ {
-			_, _, _ = procKillTimer.Call(uintptr(sess.levels[i].hwnd), timerCloseSubmenu)
+		// Cancel close timers ONLY on strict ancestor levels (< lvlIdx) so this level's own
+		// close timer can finish closing stale submenus!
+		sess.cancelCloseTimersAncestors(lvlIdx)
+		if lvlIdx > 0 {
+			sess.syncLevelPill(lvlIdx-1, -1)
 		}
 
+		mx := int32(int16(lParam & 0xFFFF))
 		my := int32(int16((lParam >> 16) & 0xFFFF))
+		curScreen := PointI{X: lvl.rect.Left + mx, Y: lvl.rect.Top + my}
+		inSafeTriangle := false
+		if lvl.hasLastMouse && lvl.openSubIdx >= 0 && lvlIdx+1 < len(sess.levels) {
+			inSafeTriangle = IsMovingTowardSubmenu(lvl.lastScreenPt, curScreen, sess.levels[lvlIdx+1].rect)
+		}
+		lvl.lastScreenPt = curScreen
+		lvl.hasLastMouse = true
+
 		idx := hitTestLevel(lvl, my)
+		hasSub := false
+		disabled := false
+		if idx >= 0 && idx < len(lvl.items) {
+			hasSub = len(lvl.items[idx].Submenu) > 0
+			disabled = lvl.items[idx].Disabled || lvl.items[idx].Separator || lvl.items[idx].Header
+		}
+		action, delayMs := DecideSubmenuHoverAction(idx, lvl.openSubIdx, hasSub, disabled, inSafeTriangle)
+
 		if idx != lvl.hoverIdx {
 			lvl.hoverIdx = idx
 			_, _, _ = procKillTimer.Call(hwnd, timerOpenSubmenu)
-			if idx >= 0 && !lvl.items[idx].Separator && !lvl.items[idx].Header && !lvl.items[idx].Disabled {
-				if len(lvl.items[idx].Submenu) > 0 {
-					if lvl.openSubIdx != idx {
-						lvl.pendingSub = idx
-						_, _, _ = procSetTimer.Call(hwnd, timerOpenSubmenu, submenuOpenDelay, 0)
-					}
-					if lvl.openSubIdx == idx {
-						_, _, _ = procKillTimer.Call(hwnd, timerCloseSubmenu)
-					}
-				} else if lvl.openSubIdx >= 0 {
-					_, _, _ = procSetTimer.Call(hwnd, timerCloseSubmenu, submenuCloseDelay, 0)
-				}
-			} else if lvl.openSubIdx >= 0 {
-				_, _, _ = procSetTimer.Call(hwnd, timerCloseSubmenu, submenuCloseDelay, 0)
+			switch action {
+			case "KEEP":
+				_, _, _ = procKillTimer.Call(hwnd, timerCloseSubmenu)
+				lvl.closeTimerActive = false
+				lvl.closeTimerIsSafe = false
+			case "OPEN_NEW":
+				_, _, _ = procKillTimer.Call(hwnd, timerCloseSubmenu)
+				lvl.closeTimerActive = false
+				lvl.closeTimerIsSafe = false
+				lvl.pendingSub = idx
+				_, _, _ = procSetTimer.Call(hwnd, timerOpenSubmenu, uintptr(delayMs), 0)
+			case "CLOSE_DELAYED":
+				lvl.closeTimerActive = true
+				lvl.closeTimerIsSafe = inSafeTriangle
+				_, _, _ = procSetTimer.Call(hwnd, timerCloseSubmenu, uintptr(delayMs), 0)
 			}
-			_, _, _ = procInvalidateRect.Call(hwnd, 0, 0)
+		} else if action == "CLOSE_DELAYED" {
+			// Self-healing guard: re-arm if missing, or speed up when leaving safe triangle.
+			if !lvl.closeTimerActive || (lvl.closeTimerIsSafe && !inSafeTriangle) {
+				lvl.closeTimerActive = true
+				lvl.closeTimerIsSafe = inSafeTriangle
+				_, _, _ = procSetTimer.Call(hwnd, timerCloseSubmenu, uintptr(delayMs), 0)
+			}
 		}
+		sess.syncLevelPill(lvlIdx, float64(mx))
 		return 0
 	case wmMouseLeave:
 		lvl.tracking = false
+		lvl.hoverIdx = -1
+		lvl.hasLastMouse = false
 		_, _, _ = procKillTimer.Call(hwnd, timerOpenSubmenu)
-		if lvl.hoverIdx != -1 {
-			lvl.hoverIdx = -1
-			_, _, _ = procInvalidateRect.Call(hwnd, 0, 0)
+
+		var pt point
+		_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+		inChildBridge := false
+		if lvlIdx+1 < len(sess.levels) {
+			cr := sess.levels[lvlIdx+1].rect
+			if pt.x >= cr.Left-6 && pt.x <= cr.Right+6 && pt.y >= cr.Top && pt.y <= cr.Bottom {
+				inChildBridge = true
+			}
+		}
+		if inChildBridge && lvl.openSubIdx >= 0 {
+			sess.setPillTarget(lvl, lvl.openSubIdx, 0.45, float64(lvl.width)*0.5, false)
+		} else {
+			sess.setPillTarget(lvl, -1, 0.0, lvl.anim.TargetX, false)
+			if lvl.openSubIdx >= 0 && !lvl.closeTimerActive {
+				lvl.closeTimerActive = true
+				lvl.closeTimerIsSafe = false
+				_, _, _ = procSetTimer.Call(hwnd, timerCloseSubmenu, submenuCloseFastDelay, 0)
+			}
+		}
+		if lvlIdx > 0 {
+			sess.syncLevelPill(lvlIdx-1, -1)
 		}
 		return 0
 	case wmTimer:
+		if wParam == timerAnimID {
+			now := time.Now()
+			dtMs := float64(now.Sub(lvl.lastAnimTick).Microseconds()) / 1000.0
+			lvl.lastAnimTick = now
+
+			prevReveal := lvl.anim.RevealProgress
+			active := stepGlassAnim(&lvl.anim, dtMs)
+
+			if lvlIdx > 0 && lvl.anim.RevealProgress != prevReveal {
+				e := revealEaseCubic(lvl.anim.RevealProgress)
+				curX := lvl.targetX - int32(math.Round(10.0*lvl.anim.RevealDir*(1.0-e)))
+				if curX != lvl.rect.Left {
+					_, _, _ = procSetWindowPos.Call(hwnd, 0, uintptr(uint32(curX)), uintptr(uint32(lvl.rect.Top)), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
+					lvl.rect.Left = curX
+					lvl.rect.Right = curX + lvl.width
+				}
+			}
+
+			_, _, _ = procInvalidateRect.Call(hwnd, 0, 0)
+			if !active {
+				_, _, _ = procKillTimer.Call(hwnd, timerAnimID)
+				lvl.animRunning = false
+			}
+			return 0
+		}
 		if wParam == timerOpenSubmenu {
 			_, _, _ = procKillTimer.Call(hwnd, timerOpenSubmenu)
 			target := lvl.pendingSub
@@ -640,14 +1163,20 @@ func darkPopupWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		}
 		if wParam == timerCloseSubmenu {
 			_, _, _ = procKillTimer.Call(hwnd, timerCloseSubmenu)
-			if lvl.hoverIdx != lvl.openSubIdx {
+			lvl.closeTimerActive = false
+			lvl.closeTimerIsSafe = false
+			childHasCursor := lvlIdx+1 < len(sess.levels) && sess.levels[lvlIdx+1].tracking
+			if !childHasCursor && lvl.hoverIdx != lvl.openSubIdx {
 				sess.closeLevelsFrom(lvlIdx + 1)
+				sess.syncLevelPill(lvlIdx, lvl.anim.TargetX)
 			}
 			return 0
 		}
 	case wmLButtonDown:
+		sess.cancelCloseTimersUpTo(lvlIdx)
 		return 0
 	case wmLButtonUp:
+		sess.cancelCloseTimersUpTo(lvlIdx)
 		my := int32(int16((lParam >> 16) & 0xFFFF))
 		idx := hitTestLevel(lvl, my)
 		if idx < 0 || idx >= len(lvl.items) {
@@ -662,13 +1191,19 @@ func darkPopupWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 			return 0
 		}
 		cb := it.OnClick
-		sess.closeAll()
+		if it.KeepOpen {
+			if cb != nil {
+				cb()
+			}
+			sess.refreshInPlace()
+			return 0
+		}
+		sess.closeAllWithReason("ITEM_CLICK", it.Label, 0)
 		if cb != nil {
 			cb()
 		}
 		return 0
 	case wmKeyDown:
-		// Always operate on the deepest open submenu level.
 		deepIdx := len(sess.levels) - 1
 		deep := sess.levels[deepIdx]
 		switch wParam {
@@ -676,16 +1211,16 @@ func darkPopupWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 			if deepIdx > 0 {
 				sess.closeLevelsFrom(deepIdx)
 			} else {
-				sess.closeAll()
+				sess.closeAllWithReason("ESC", "", 0)
 			}
 		case vkLeft:
 			if deepIdx > 0 {
 				sess.closeLevelsFrom(deepIdx)
 			}
 		case vkDown:
-			movePopupSelection(deep, 1)
+			sess.movePopupSelection(deepIdx, deep, 1)
 		case vkUp:
-			movePopupSelection(deep, -1)
+			sess.movePopupSelection(deepIdx, deep, -1)
 		case vkRight:
 			if deep.hoverIdx >= 0 && deep.hoverIdx < len(deep.items) {
 				it := deep.items[deep.hoverIdx]
@@ -704,7 +1239,15 @@ func darkPopupWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 					return 0
 				}
 				cb := it.OnClick
-				sess.closeAll()
+				if it.KeepOpen {
+					sess.cancelCloseTimersUpTo(deepIdx)
+					if cb != nil {
+						cb()
+					}
+					sess.refreshInPlace()
+					return 0
+				}
+				sess.closeAllWithReason("ITEM_CLICK", it.Label, 0)
 				if cb != nil {
 					cb()
 				}
@@ -712,10 +1255,18 @@ func darkPopupWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		}
 		return 0
 	case wmActivate:
+		if lvlIdx != 0 {
+			return 0
+		}
 		if (wParam & 0xFFFF) == waInactive {
 			other := windows.Handle(lParam)
-			if !sess.isOwnWindow(other) {
-				sess.closeAll()
+			fg, _, _ := procGetForegroundWindow.Call()
+			if ShouldCloseOnDeactivate(uintptr(other), fg, sess.levelHwnds()) {
+				reason := "WA_INACTIVE"
+				if isMouseButtonDown() {
+					reason = "OUTSIDE_CLICK"
+				}
+				sess.closeAllWithReason(reason, "", other)
 			}
 		}
 		return 0
@@ -725,7 +1276,7 @@ func darkPopupWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	return ret
 }
 
-func movePopupSelection(lvl *popupLevel, dir int) {
+func (s *popupSession) movePopupSelection(lvlIdx int, lvl *popupLevel, dir int) {
 	n := len(lvl.items)
 	if n == 0 {
 		return
@@ -744,6 +1295,10 @@ func movePopupSelection(lvl *popupLevel, dir int) {
 		it := lvl.items[cur]
 		if !it.Separator && !it.Header && !it.Disabled {
 			lvl.hoverIdx = cur
+			if lvl.openSubIdx >= 0 && lvl.openSubIdx != cur {
+				s.closeLevelsFrom(lvlIdx + 1)
+			}
+			s.syncLevelPill(lvlIdx, float64(lvl.width)*0.5)
 			_, _, _ = procInvalidateRect.Call(uintptr(lvl.hwnd), 0, 0)
 			return
 		}
@@ -751,53 +1306,83 @@ func movePopupSelection(lvl *popupLevel, dir int) {
 }
 
 // CloseActiveDarkPopup closes any currently visible dark popup menu stack.
-func CloseActiveDarkPopup() {
+func CloseActiveDarkPopup(reason ...string) {
 	popupMu.Lock()
 	sess := activePopup
 	popupMu.Unlock()
 	if sess != nil {
-		sess.closeAll()
+		r := "TRAY_TOGGLE"
+		if len(reason) > 0 && reason[0] != "" {
+			r = reason[0]
+		}
+		sess.closeAllWithReason(r, "", 0)
 	}
 }
 
-// ShowDarkPopupMenu opens a Windows 11 Dark Mode rounded popup menu at screen coordinates (cx, cy).
-func ShowDarkPopupMenu(owner windows.Handle, cx, cy int32, items []DarkMenuItem) {
+// RefreshActiveDarkPopup refreshes the currently open dark popup menu in-place if one exists.
+func RefreshActiveDarkPopup() {
+	popupMu.Lock()
+	sess := activePopup
+	popupMu.Unlock()
+	if sess != nil && !sess.closing {
+		sess.refreshInPlace()
+	}
+}
+
+// ShowDarkPopupMenu opens a Windows 11 Acrylic Glass popup menu positioned strictly in physical pixels.
+func ShowDarkPopupMenu(owner windows.Handle, cx, cy int32, items []DarkMenuItem, opts DarkPopupOptions) {
 	defer logPanicRecover("ShowDarkPopupMenu")
-	CloseActiveDarkPopup()
+	CloseActiveDarkPopup("REOPEN")
 	ensureDarkPopupClass()
 
-	dpi := getDpiForPoint(cx, cy)
-	fontName := resolveUIFontName()
+	msgName := opts.TriggerMsg
+	if msgName == "" {
+		msgName = "DIRECT"
+	}
+
+	// Query monitor work area and effective DPI BEFORE laying out or creating any window.
+	rcWork, monDpi := getMonitorInfoAndDpiForPoint(cx, cy)
+	fontDisplay, fontBody, fontSmall := resolveUIFonts()
+
 	sess := &popupSession{
-		owner:       owner,
-		dpi:         dpi,
-		fontName:    fontName,
-		fontRegular: createClearTypeFont(fontName, scalePx(13, dpi), fwNormal),
-		fontBold:    createClearTypeFont(fontName, scalePx(13, dpi), fwSemiBold),
-		fontSmall:   createClearTypeFont(fontName, scalePx(12, dpi), fwNormal),
+		owner:        owner,
+		dpi:          monDpi,
+		fontDisplay:  fontDisplay,
+		fontBody:     fontBody,
+		fontSmall:    fontSmall,
+		textCache:    newTextMaskCache(),
+		anchorX:      cx,
+		anchorY:      cy,
+		rebuildItems: opts.RebuildItems,
+		resolveIcon:  opts.ResolveIcon,
 	}
 
 	popupMu.Lock()
 	activePopup = sess
 	popupMu.Unlock()
 
-	rootLvl, w, h := sess.layoutLevel(items, dpi)
-	workArea := getMonitorWorkAreaForPoint(cx, cy)
-	x, y := ComputeRootMenuPos(cx, cy, w, h, workArea)
+	rootLvl, w, h := sess.layoutLevel(items, monDpi, true)
+	x, y, aboveTaskbar := ComputeRootMenuPosForContext(cx, cy, opts.IconRect, w, h, monDpi, rcWork, opts.FromTray)
+	sess.originBottom = y + h
+	sess.anchorAboveTaskbar = aboveTaskbar
+	rootLvl.targetX = x
 
 	if !sess.createLevelWindow(rootLvl, x, y, false) {
-		logTrayf("Failed to create dark popup menu window")
-		sess.closeAll()
+		logTrayf("Failed to create dark popup menu window (msg=%s)", msgName)
+		sess.closeAllWithReason("CREATE_FAILED", "", 0)
 		return
 	}
 	sess.levels = []*popupLevel{rootLvl}
-	logTrayf("Opened dark popup menu (dpi=%d, font=%s, pos=%d,%d, size=%dx%d)", dpi, fontName, x, y, w, h)
-}
+	popupMu.Lock()
+	lastMenuOpenTime = time.Now()
+	popupMu.Unlock()
 
-func formatActiveHoursHint(cfg interface{ GetActiveHours() (bool, string, string) }) string {
-	en, s, e := cfg.GetActiveHours()
-	if !en {
-		return "24/7"
+	ir := RectI{}
+	if opts.IconRect != nil {
+		ir = *opts.IconRect
 	}
-	return fmt.Sprintf("%s–%s", s, e)
+	logTrayf("Opened dark popup menu (msg=%s, cursor=(%d,%d), iconRect=(%d,%d,%d,%d), monDpi=%d, rcWork=(%d,%d,%d,%d), root=(%d,%d,%d,%d), backdrop=%s, font=%s)",
+		msgName, cx, cy, ir.Left, ir.Top, ir.Right, ir.Bottom, monDpi,
+		rcWork.Left, rcWork.Top, rcWork.Right, rcWork.Bottom,
+		x, y, w, h, rootLvl.backdropMode, fontBody)
 }

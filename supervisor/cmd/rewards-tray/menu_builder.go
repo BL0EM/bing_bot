@@ -99,21 +99,79 @@ func (app *trayApp) openSettingsDialog() {
 }
 
 func (app *trayApp) buildTrayMenuItems() []DarkMenuItem {
-	// Always reload latest data/config.json before building the menu.
+	return app.buildTrayMenuItemsWithOptions(true)
+}
+
+func (app *trayApp) buildTrayMenuItemsWithOptions(reloadSnapshot bool) []DarkMenuItem {
+	// Always reload latest data/config.json (<1ms) before building/rebuilding the menu.
 	cfg, _ := shared.LoadConfig(app.rootDir)
 	app.cfg = cfg
 
-	snap := ReadProgressSnapshot(app.rootDir)
-	app.snap = snap
-	running, mode, curRound, maxRounds := app.runner.ActiveProgress()
+	var snap ProgressSnapshot
+	if reloadSnapshot {
+		snap = ReadProgressSnapshot(app.rootDir)
+		app.snap = snap
+	} else {
+		today := time.Now().Format("2006-01-02")
+		if st, matched := shared.ReadDailyStatus(app.rootDir, today); matched && st.PCMax > 0 {
+			snap = ProgressSnapshot{
+				DateKey:                 st.DateKey,
+				AllDone:                 st.AllDone,
+				Points:                  st.Points,
+				PCCur:                   st.PCCur,
+				PCMax:                   st.PCMax,
+				MobileCur:               st.MobileCur,
+				MobileMax:               st.MobileMax,
+				EdgeBrowsingMinutes:     st.EdgeBrowsingMinutes,
+				VisualSearchDone:        st.VisualSearchDone,
+				RewardsAppDone:          st.RewardsAppDone,
+				AttemptedOffersCount:    st.AttemptedOffersCount,
+				AttemptedAppOffersCount: st.AttemptedAppOffersCount,
+				HasData:                 true,
+			}
+			app.snap = snap
+		} else {
+			snap = app.snap
+			if snap.PCMax <= 0 {
+				snap.PCMax = 90
+			}
+			if snap.MobileMax <= 0 {
+				snap.MobileMax = 60
+			}
+		}
+	}
+
+	var running bool
+	var mode string
+	var curRound, maxRounds int
+	if app.runner != nil {
+		running, mode, curRound, maxRounds = app.runner.ActiveProgress()
+	}
 	app.running = running
 	app.runMode = mode
-	app.updateTrayAppearance()
+	if app.hwnd != 0 {
+		app.updateTrayAppearance()
+	}
 
 	headerTitle, dotARGB := formatHeaderState(cfg, snap, running, mode, curRound, maxRounds)
+	headerShort := formatHeaderStatusShort(cfg, snap, running, mode, curRound, maxRounds)
+	iconState := headerIconState(cfg, snap, running)
 	headerSub := fmt.Sprintf("PC %d/%d • Mob %d/%d • Edge %d/30 • VS %s • App %s",
 		snap.PCCur, snap.PCMax, snap.MobileCur, snap.MobileMax, snap.EdgeBrowsingMinutes,
 		boolFlag(snap.VisualSearchDone), boolFlag(snap.RewardsAppDone))
+	headerData := &MenuHeaderData{
+		StatusLabel: headerShort,
+		IconState:   iconState,
+		Points:      snap.Points,
+		PCCur:       snap.PCCur,
+		PCMax:       snap.PCMax,
+		MobileCur:   snap.MobileCur,
+		MobileMax:   snap.MobileMax,
+		EdgeMin:     snap.EdgeBrowsingMinutes,
+		EdgeMax:     30,
+		VSDone:      snap.VisualSearchDone,
+		AppDone:     snap.RewardsAppDone,
+	}
 
 	sleepHint := "Tắt"
 	if cfg.AutoSleepEnabled {
@@ -138,45 +196,52 @@ func (app *trayApp) buildTrayMenuItems() []DarkMenuItem {
 	// Build Tự động ngủ submenu
 	sleepSub := []DarkMenuItem{
 		{
-			Label:   "Bật (Sleep)",
-			Checked: cfg.AutoSleepEnabled && cfg.AutoSleepMode == "sleep",
-			OnClick: func() { c := app.cfg; c.AutoSleepEnabled = true; c.AutoSleepMode = "sleep"; app.saveCfg(c) },
+			Label:    "Bật (Sleep)",
+			Checked:  cfg.AutoSleepEnabled && cfg.AutoSleepMode == "sleep",
+			KeepOpen: true,
+			OnClick:  func() { c := app.cfg; c.AutoSleepEnabled = true; c.AutoSleepMode = "sleep"; app.saveCfg(c) },
 		},
 		{
-			Label:   "Bật (Hibernate)",
-			Checked: cfg.AutoSleepEnabled && cfg.AutoSleepMode == "hibernate",
-			OnClick: func() { c := app.cfg; c.AutoSleepEnabled = true; c.AutoSleepMode = "hibernate"; app.saveCfg(c) },
+			Label:    "Bật (Hibernate)",
+			Checked:  cfg.AutoSleepEnabled && cfg.AutoSleepMode == "hibernate",
+			KeepOpen: true,
+			OnClick:  func() { c := app.cfg; c.AutoSleepEnabled = true; c.AutoSleepMode = "hibernate"; app.saveCfg(c) },
 		},
 		{
-			Label:   "Tắt",
-			Checked: !cfg.AutoSleepEnabled,
-			OnClick: func() { c := app.cfg; c.AutoSleepEnabled = false; app.saveCfg(c) },
+			Label:    "Tắt",
+			Checked:  !cfg.AutoSleepEnabled,
+			KeepOpen: true,
+			OnClick:  func() { c := app.cfg; c.AutoSleepEnabled = false; app.saveCfg(c) },
 		},
 		{Separator: true},
 		{
-			Label:   "Chờ rảnh 10 giây",
-			Checked: cfg.AutoSleepWaitSec == 10,
-			OnClick: func() { c := app.cfg; c.AutoSleepWaitSec = 10; app.saveCfg(c) },
+			Label:    "Chờ rảnh 10 giây",
+			Checked:  cfg.AutoSleepWaitSec == 10,
+			KeepOpen: true,
+			OnClick:  func() { c := app.cfg; c.AutoSleepWaitSec = 10; app.saveCfg(c) },
 		},
 		{
-			Label:   "Chờ rảnh 30 giây",
-			Checked: cfg.AutoSleepWaitSec == 30,
-			OnClick: func() { c := app.cfg; c.AutoSleepWaitSec = 30; app.saveCfg(c) },
+			Label:    "Chờ rảnh 30 giây",
+			Checked:  cfg.AutoSleepWaitSec == 30,
+			KeepOpen: true,
+			OnClick:  func() { c := app.cfg; c.AutoSleepWaitSec = 30; app.saveCfg(c) },
 		},
 		{
-			Label:   "Chờ rảnh 60 giây",
-			Checked: cfg.AutoSleepWaitSec == 60,
-			OnClick: func() { c := app.cfg; c.AutoSleepWaitSec = 60; app.saveCfg(c) },
+			Label:    "Chờ rảnh 60 giây",
+			Checked:  cfg.AutoSleepWaitSec == 60,
+			KeepOpen: true,
+			OnClick:  func() { c := app.cfg; c.AutoSleepWaitSec = 60; app.saveCfg(c) },
 		},
 	}
 
 	// Build App chặn ngủ submenu
 	appBlockSub := []DarkMenuItem{
 		{
-			Label:   "Chặn ngủ khi app đang mở",
-			Checked: cfg.RespectRunningApps,
-			Hint:    map[bool]string{true: "Bật", false: "Tắt"}[cfg.RespectRunningApps],
-			OnClick: func() { c := app.cfg; c.RespectRunningApps = !c.RespectRunningApps; app.saveCfg(c) },
+			Label:    "Chặn ngủ khi app đang mở",
+			Checked:  cfg.RespectRunningApps,
+			Hint:     map[bool]string{true: "Bật", false: "Tắt"}[cfg.RespectRunningApps],
+			KeepOpen: true,
+			OnClick:  func() { c := app.cfg; c.RespectRunningApps = !c.RespectRunningApps; app.saveCfg(c) },
 		},
 		{Separator: true},
 	}
@@ -212,8 +277,9 @@ func (app *trayApp) buildTrayMenuItems() []DarkMenuItem {
 		for _, a := range cfg.SleepBlockApps {
 			exeName := a.Exe
 			appBlockSub = append(appBlockSub, DarkMenuItem{
-				Label:   exeName,
-				Checked: a.Enabled,
+				Label:    exeName,
+				Checked:  a.Enabled,
+				KeepOpen: true,
 				OnClick: func() {
 					c := app.cfg
 					for i := range c.SleepBlockApps {
@@ -237,8 +303,9 @@ func (app *trayApp) buildTrayMenuItems() []DarkMenuItem {
 		for _, exe := range runningApps {
 			exeCopy := exe
 			runningSub = append(runningSub, DarkMenuItem{
-				Label:   exeCopy,
-				OnClick: func() { app.addOrEnableBlockApp(exeCopy) },
+				Label:    exeCopy,
+				KeepOpen: true,
+				OnClick:  func() { app.addOrEnableBlockApp(exeCopy) },
 			})
 		}
 	}
@@ -251,9 +318,10 @@ func (app *trayApp) buildTrayMenuItems() []DarkMenuItem {
 		for _, a := range cfg.SleepBlockApps {
 			exeCopy := a.Exe
 			removeSub = append(removeSub, DarkMenuItem{
-				Label:   exeCopy,
-				Danger:  true,
-				OnClick: func() { app.removeBlockApp(exeCopy) },
+				Label:    exeCopy,
+				Danger:   true,
+				KeepOpen: true,
+				OnClick:  func() { app.removeBlockApp(exeCopy) },
 			})
 		}
 	}
@@ -262,7 +330,8 @@ func (app *trayApp) buildTrayMenuItems() []DarkMenuItem {
 		DarkMenuItem{Separator: true},
 		DarkMenuItem{Label: "Thêm từ app đang chạy", Submenu: runningSub},
 		DarkMenuItem{
-			Label: "Thêm từ file .exe...",
+			Label:    "Thêm từ file .exe...",
+			KeepOpen: false,
 			OnClick: func() {
 				if exeName, ok := OpenExeFileDialog(app.hwnd); ok {
 					app.addOrEnableBlockApp(exeName)
@@ -273,6 +342,7 @@ func (app *trayApp) buildTrayMenuItems() []DarkMenuItem {
 		DarkMenuItem{
 			Label:    "Bỏ chọn tất cả",
 			Disabled: enabledBlockCount == 0,
+			KeepOpen: true,
 			OnClick: func() {
 				c := app.cfg
 				for i := range c.SleepBlockApps {
@@ -285,6 +355,7 @@ func (app *trayApp) buildTrayMenuItems() []DarkMenuItem {
 			Label:    "Xóa toàn bộ",
 			Danger:   true,
 			Disabled: len(cfg.SleepBlockApps) == 0,
+			KeepOpen: true,
 			OnClick: func() {
 				c := app.cfg
 				c.SleepBlockApps = []shared.SleepBlockApp{}
@@ -298,27 +369,31 @@ func (app *trayApp) buildTrayMenuItems() []DarkMenuItem {
 	// Active hours submenu
 	hoursSub := []DarkMenuItem{
 		{
-			Label:   "06:30 – 23:00",
-			Checked: cfg.ActiveHoursEnabled && cfg.ActiveStart == "06:30" && cfg.ActiveEnd == "23:00",
-			OnClick: func() { c := app.cfg; c.ActiveHoursEnabled = true; c.ActiveStart, c.ActiveEnd = "06:30", "23:00"; app.saveCfg(c) },
+			Label:    "06:30 – 23:00",
+			Checked:  cfg.ActiveHoursEnabled && cfg.ActiveStart == "06:30" && cfg.ActiveEnd == "23:00",
+			KeepOpen: true,
+			OnClick:  func() { c := app.cfg; c.ActiveHoursEnabled = true; c.ActiveStart, c.ActiveEnd = "06:30", "23:00"; app.saveCfg(c) },
 		},
 		{
-			Label:   "07:00 – 22:30",
-			Checked: cfg.ActiveHoursEnabled && cfg.ActiveStart == "07:00" && cfg.ActiveEnd == "22:30",
-			OnClick: func() { c := app.cfg; c.ActiveHoursEnabled = true; c.ActiveStart, c.ActiveEnd = "07:00", "22:30"; app.saveCfg(c) },
+			Label:    "07:00 – 22:30",
+			Checked:  cfg.ActiveHoursEnabled && cfg.ActiveStart == "07:00" && cfg.ActiveEnd == "22:30",
+			KeepOpen: true,
+			OnClick:  func() { c := app.cfg; c.ActiveHoursEnabled = true; c.ActiveStart, c.ActiveEnd = "07:00", "22:30"; app.saveCfg(c) },
 		},
 		{
-			Label:   "08:00 – 22:00",
-			Checked: cfg.ActiveHoursEnabled && cfg.ActiveStart == "08:00" && cfg.ActiveEnd == "22:00",
-			OnClick: func() { c := app.cfg; c.ActiveHoursEnabled = true; c.ActiveStart, c.ActiveEnd = "08:00", "22:00"; app.saveCfg(c) },
+			Label:    "08:00 – 22:00",
+			Checked:  cfg.ActiveHoursEnabled && cfg.ActiveStart == "08:00" && cfg.ActiveEnd == "22:00",
+			KeepOpen: true,
+			OnClick:  func() { c := app.cfg; c.ActiveHoursEnabled = true; c.ActiveStart, c.ActiveEnd = "08:00", "22:00"; app.saveCfg(c) },
 		},
 		{
-			Label:   "24/7 (Tắt giới hạn)",
-			Checked: !cfg.ActiveHoursEnabled,
-			OnClick: func() { c := app.cfg; c.ActiveHoursEnabled = false; app.saveCfg(c) },
+			Label:    "24/7 (Tắt giới hạn)",
+			Checked:  !cfg.ActiveHoursEnabled,
+			KeepOpen: true,
+			OnClick:  func() { c := app.cfg; c.ActiveHoursEnabled = false; app.saveCfg(c) },
 		},
 		{Separator: true},
-		{Label: "Tùy chỉnh...", OnClick: app.openSettingsDialog},
+		{Label: "Tùy chỉnh...", KeepOpen: false, OnClick: app.openSettingsDialog},
 	}
 
 	// Schedule interval submenu
@@ -326,8 +401,9 @@ func (app *trayApp) buildTrayMenuItems() []DarkMenuItem {
 	for _, iv := range []int{20, 30, 40, 60, 90} {
 		ivCopy := iv
 		schedSub = append(schedSub, DarkMenuItem{
-			Label:   fmt.Sprintf("%d phút", ivCopy),
-			Checked: cfg.ScheduleIntervalMin == ivCopy,
+			Label:    fmt.Sprintf("%d phút", ivCopy),
+			Checked:  cfg.ScheduleIntervalMin == ivCopy,
+			KeepOpen: true,
 			OnClick: func() {
 				c := app.cfg
 				c.ScheduleIntervalMin = ivCopy
@@ -338,29 +414,31 @@ func (app *trayApp) buildTrayMenuItems() []DarkMenuItem {
 						} else {
 							app.showBalloonAsync("Chu kỳ lịch", fmt.Sprintf("Đã đặt chu kỳ %d phút (bắt đầu %s).", cc.ScheduleIntervalMin, cc.ScheduleStart))
 						}
+						app.requestPopupRefreshAsync()
 					}(c)
 				}
 			},
 		})
 	}
-	schedSub = append(schedSub, DarkMenuItem{Separator: true}, DarkMenuItem{Label: "Tùy chỉnh...", OnClick: app.openSettingsDialog})
+	schedSub = append(schedSub, DarkMenuItem{Separator: true}, DarkMenuItem{Label: "Tùy chỉnh...", KeepOpen: false, OnClick: app.openSettingsDialog})
 
 	// Tasks submenu
 	tasksSub := []DarkMenuItem{
-		{Label: "PC Search", Checked: cfg.EnablePCSearch, OnClick: func() { c := app.cfg; c.EnablePCSearch = !c.EnablePCSearch; app.saveCfg(c) }},
-		{Label: "Mobile Search", Checked: cfg.EnableMobileSearch, OnClick: func() { c := app.cfg; c.EnableMobileSearch = !c.EnableMobileSearch; app.saveCfg(c) }},
-		{Label: "Visual Search", Checked: cfg.EnableVisualSearch, OnClick: func() { c := app.cfg; c.EnableVisualSearch = !c.EnableVisualSearch; app.saveCfg(c) }},
-		{Label: "Edge Browsing", Checked: cfg.EnableEdgeBrowsing, OnClick: func() { c := app.cfg; c.EnableEdgeBrowsing = !c.EnableEdgeBrowsing; app.saveCfg(c) }},
-		{Label: "Rewards App", Checked: cfg.EnableRewardsApp, OnClick: func() { c := app.cfg; c.EnableRewardsApp = !c.EnableRewardsApp; app.saveCfg(c) }},
-		{Label: "Startup Jitter", Checked: cfg.StartupJitterEnabled, OnClick: func() { c := app.cfg; c.StartupJitterEnabled = !c.StartupJitterEnabled; app.saveCfg(c) }},
-		{Label: "Thông báo", Checked: cfg.NotificationsEnabled, OnClick: func() { c := app.cfg; c.NotificationsEnabled = !c.NotificationsEnabled; app.saveCfg(c) }},
+		{Label: "PC Search", Checked: cfg.EnablePCSearch, KeepOpen: true, OnClick: func() { c := app.cfg; c.EnablePCSearch = !c.EnablePCSearch; app.saveCfg(c) }},
+		{Label: "Mobile Search", Checked: cfg.EnableMobileSearch, KeepOpen: true, OnClick: func() { c := app.cfg; c.EnableMobileSearch = !c.EnableMobileSearch; app.saveCfg(c) }},
+		{Label: "Visual Search", Checked: cfg.EnableVisualSearch, KeepOpen: true, OnClick: func() { c := app.cfg; c.EnableVisualSearch = !c.EnableVisualSearch; app.saveCfg(c) }},
+		{Label: "Edge Browsing", Checked: cfg.EnableEdgeBrowsing, KeepOpen: true, OnClick: func() { c := app.cfg; c.EnableEdgeBrowsing = !c.EnableEdgeBrowsing; app.saveCfg(c) }},
+		{Label: "Rewards App", Checked: cfg.EnableRewardsApp, KeepOpen: true, OnClick: func() { c := app.cfg; c.EnableRewardsApp = !c.EnableRewardsApp; app.saveCfg(c) }},
+		{Label: "Startup Jitter", Checked: cfg.StartupJitterEnabled, KeepOpen: true, OnClick: func() { c := app.cfg; c.StartupJitterEnabled = !c.StartupJitterEnabled; app.saveCfg(c) }},
+		{Label: "Thông báo", Checked: cfg.NotificationsEnabled, KeepOpen: true, OnClick: func() { c := app.cfg; c.NotificationsEnabled = !c.NotificationsEnabled; app.saveCfg(c) }},
 	}
 
 	// Utilities submenu
 	utilsSub := []DarkMenuItem{
-		{Label: "Mở kho ảnh Visual Search", OnClick: func() { _ = ShellOpen(filepath.Join(app.rootDir, "data", "vs_images")) }},
+		{Label: "Mở kho ảnh Visual Search", KeepOpen: false, OnClick: func() { _ = ShellOpen(filepath.Join(app.rootDir, "data", "vs_images")) }},
 		{
-			Label: "Reset cờ Visual Search hôm nay",
+			Label:    "Reset cờ Visual Search hôm nay",
+			KeepOpen: true,
 			OnClick: func() {
 				go func() {
 					if err := ResetVisualSearchToday(app.rootDir); err != nil {
@@ -373,29 +451,32 @@ func (app *trayApp) buildTrayMenuItems() []DarkMenuItem {
 			},
 		},
 		{Separator: true},
-		{Label: "Mở Rewards /earn", OnClick: func() { _ = ShellOpen("https://rewards.bing.com/earn") }},
-		{Label: "Mở thư mục bot", OnClick: func() { _ = ShellOpen(app.rootDir) }},
+		{Label: "Mở Rewards /earn", KeepOpen: false, OnClick: func() { _ = ShellOpen("https://rewards.bing.com/earn") }},
+		{Label: "Mở thư mục bot", KeepOpen: false, OnClick: func() { _ = ShellOpen(app.rootDir) }},
 	}
 
 	return []DarkMenuItem{
-		{Header: true, Label: headerTitle, Subtitle: headerSub, DotARGB: dotARGB},
+		{Header: true, Label: headerTitle, Subtitle: headerSub, DotARGB: dotARGB, HeaderIconState: iconState, HeaderData: headerData},
 		{Separator: true},
 		{
 			Label:    "Chạy ngay (Bình thường)",
 			Hint:     "--manual",
 			Disabled: running,
+			KeepOpen: false,
 			OnClick:  func() { app.runner.StartManual() },
 		},
 		{
 			Label:    "Chạy khẩn cấp (Bỏ anti-bot)",
 			Hint:     fmt.Sprintf("tối đa %d vòng", cfg.MaxEmergencyRounds),
 			Disabled: running,
+			KeepOpen: false,
 			OnClick:  func() { app.runner.StartEmergency(cfg.MaxEmergencyRounds) },
 		},
 		{
 			Label:    "Dừng lượt đang chạy",
 			Disabled: !running,
 			Danger:   true,
+			KeepOpen: false,
 			OnClick: func() {
 				if app.runner.StopCurrentRun() {
 					app.showBalloon("MS Rewards Bot", "Đã dừng tiến trình bot đang chạy.")
@@ -409,9 +490,10 @@ func (app *trayApp) buildTrayMenuItems() []DarkMenuItem {
 		{Label: "Chu kỳ lịch", Hint: fmt.Sprintf("%d phút", cfg.ScheduleIntervalMin), Submenu: schedSub},
 		{Label: "Nhiệm vụ đang bật", Submenu: tasksSub},
 		{
-			Label:   "Tạm dừng lịch tự động",
-			Checked: cfg.BotPaused,
-			Hint:    map[bool]string{true: "Bật", false: "Tắt"}[cfg.BotPaused],
+			Label:    "Tạm dừng lịch tự động",
+			Checked:  cfg.BotPaused,
+			Hint:     map[bool]string{true: "Bật", false: "Tắt"}[cfg.BotPaused],
+			KeepOpen: true,
 			OnClick: func() {
 				c := app.cfg
 				c.BotPaused = !c.BotPaused
@@ -420,27 +502,30 @@ func (app *trayApp) buildTrayMenuItems() []DarkMenuItem {
 						if err := SetTaskSchedulerPaused(app.rootDir, paused); err != nil {
 							app.showBalloonAsync("Lỗi đồng bộ Task Scheduler", err.Error())
 						}
+						app.requestPopupRefreshAsync()
 					}(c.BotPaused)
 				}
 			},
 		},
 		{Separator: true},
-		{Label: "Mở tệp cấu hình", OnClick: func() { _ = ShellOpen(shared.ConfigPath(app.rootDir)) }},
+		{Label: "Mở tệp cấu hình", KeepOpen: false, OnClick: func() { _ = ShellOpen(shared.ConfigPath(app.rootDir)) }},
 		{
-			Label: "Tải lại cấu hình",
+			Label:    "Tải lại cấu hình",
+			KeepOpen: true,
 			OnClick: func() {
 				if reloaded, err := shared.LoadConfig(app.rootDir); err != nil {
 					app.showBalloon("Tải lại cấu hình", err.Error())
 				} else {
 					app.cfg = reloaded
-					app.snap = ReadProgressSnapshot(app.rootDir)
 					app.updateTrayAppearance()
+					app.requestRefreshAsync()
 					app.showBalloon("MS Rewards Bot", "Đã tải lại data/config.json và cập nhật trạng thái.")
 				}
 			},
 		},
 		{
-			Label: "Mở tệp nhật ký",
+			Label:    "Mở tệp nhật ký",
+			KeepOpen: false,
 			OnClick: func() {
 				logPath := filepath.Join(app.rootDir, "logs", fmt.Sprintf("supervisor_%s.log", time.Now().Format("2006-01-02")))
 				if _, err := os.Stat(logPath); err != nil {
@@ -452,8 +537,9 @@ func (app *trayApp) buildTrayMenuItems() []DarkMenuItem {
 		{Label: "Tiện ích khác", Submenu: utilsSub},
 		{Separator: true},
 		{
-			Label:   "Khởi động cùng hệ thống",
-			Checked: IsAutoStartEnabled(),
+			Label:    "Khởi động cùng hệ thống",
+			Checked:  IsAutoStartEnabled(),
+			KeepOpen: true,
 			OnClick: func() {
 				next := !IsAutoStartEnabled()
 				if err := SetAutoStartEnabled(next); err != nil {
@@ -461,18 +547,37 @@ func (app *trayApp) buildTrayMenuItems() []DarkMenuItem {
 				}
 			},
 		},
-		{Label: "Cài đặt chi tiết...", OnClick: app.openSettingsDialog},
-		{Label: "Thông tin & đường dẫn", OnClick: func() { ShowInfoDialog(app.hwnd, app.rootDir) }},
-		{Label: "Thoát", Danger: true, OnClick: app.quit},
+		{Label: "Cài đặt chi tiết...", KeepOpen: false, OnClick: app.openSettingsDialog},
+		{Label: "Thông tin & đường dẫn", KeepOpen: false, OnClick: func() { ShowInfoDialog(app.hwnd, app.rootDir) }},
+		{Label: "Thoát", Danger: true, KeepOpen: false, OnClick: app.quit},
 	}
 }
 
-func (app *trayApp) showContextMenu() {
+func (app *trayApp) showContextMenu(triggerMsg string) {
+	switch CheckDarkPopupTrigger(time.Now()) {
+	case popupActionIgnore:
+		return
+	case popupActionCloseOnly:
+		CloseActiveDarkPopup("TRAY_TOGGLE")
+		return
+	}
+
 	// Capture active foreground app right before stealing focus for the popup menu.
 	app.captureForegroundApp()
 
 	var pt point
 	_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
-	items := app.buildTrayMenuItems()
-	ShowDarkPopupMenu(app.hwnd, pt.x, pt.y, items)
+	var iconRectPtr *RectI
+	if ir, ok := getTrayIconRect(app.hwnd, trayIconID); ok {
+		iconRectCopy := ir
+		iconRectPtr = &iconRectCopy
+	}
+	items := app.buildTrayMenuItemsWithOptions(true)
+	ShowDarkPopupMenu(app.hwnd, pt.x, pt.y, items, DarkPopupOptions{
+		TriggerMsg:   triggerMsg,
+		RebuildItems: func() []DarkMenuItem { return app.buildTrayMenuItemsWithOptions(false) },
+		ResolveIcon:  app.icons.ResolveByState,
+		IconRect:     iconRectPtr,
+		FromTray:     true,
+	})
 }

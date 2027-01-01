@@ -274,7 +274,7 @@ func TestRespectRunningAppsAndModes(t *testing.T) {
 	if m, e, mode := resolveRunMode(true, false, "1"); m || !e || mode != "emergency" {
 		t.Fatalf("emergency env precedence mismatch: %v %v %q", m, e, mode)
 	}
-	if computeStage2Timeout(false) != 620*time.Second || computeStage2Timeout(true) != 1800*time.Second {
+	if computeStage2Timeout(false) != 1200*time.Second || computeStage2Timeout(true) != 1800*time.Second {
 		t.Fatalf("unexpected stage2 timeouts")
 	}
 
@@ -314,12 +314,24 @@ func TestRespectRunningAppsAndModes(t *testing.T) {
 	if ok, _ := HandlePostRunPowerWithConfig(cfg, 0, PostRunPowerOptions{Emergency: true}, deps, nil); ok || hibCalls != 0 {
 		t.Fatalf("--emergency must skip auto power")
 	}
+	if ok, reason := HandlePostRunPowerWithConfig(cfg, 10, PostRunPowerOptions{}, deps, nil); ok || reason != "power-policy-skipped" || hibCalls != 0 {
+		t.Fatalf("exit code 10 (Circadian Guard) must skip auto hibernate, got ok=%v reason=%q calls=%d", ok, reason, hibCalls)
+	}
 	if ok, reason := HandlePostRunPowerWithConfig(cfg, 0, PostRunPowerOptions{}, deps, nil); !ok || reason != "hibernated" || hibCalls != 1 {
 		t.Fatalf("expected hibernate, got ok=%v reason=%q calls=%d", ok, reason, hibCalls)
 	}
+	if ok, reason := HandlePostRunPowerWithConfig(cfg, 20, PostRunPowerOptions{}, deps, nil); !ok || reason != "hibernated" || hibCalls != 2 {
+		t.Fatalf("expected hibernate on exit code 20, got ok=%v reason=%q calls=%d", ok, reason, hibCalls)
+	}
 	cfg.AutoSleepMode = "sleep"
+	if ok, reason := HandlePostRunPowerWithConfig(cfg, 10, PostRunPowerOptions{}, deps, nil); ok || reason != "power-policy-skipped" || sleepCalls != 0 {
+		t.Fatalf("exit code 10 (Circadian Guard) must skip auto sleep, got ok=%v reason=%q calls=%d", ok, reason, sleepCalls)
+	}
 	if ok, reason := HandlePostRunPowerWithConfig(cfg, 0, PostRunPowerOptions{}, deps, nil); !ok || reason != "slept" || sleepCalls != 1 {
 		t.Fatalf("expected sleep, got ok=%v reason=%q calls=%d", ok, reason, sleepCalls)
+	}
+	if ok, reason := HandlePostRunPowerWithConfig(cfg, 20, PostRunPowerOptions{}, deps, nil); !ok || reason != "slept" || sleepCalls != 2 {
+		t.Fatalf("expected sleep on exit code 20, got ok=%v reason=%q calls=%d", ok, reason, sleepCalls)
 	}
 }
 
@@ -795,8 +807,8 @@ func TestHandlePostRunPower_CircadianExit10_HibernatesWhenIdle(t *testing.T) {
 }
 
 func TestStage2TimeoutConstantAndFallbackResult(t *testing.T) {
-	if stage2Timeout != 620*time.Second {
-		t.Fatalf("stage2Timeout = %v, want 620s", stage2Timeout)
+	if stage2Timeout != 1200*time.Second {
+		t.Fatalf("stage2Timeout = %v, want 1200s", stage2Timeout)
 	}
 
 	rootDir := t.TempDir()
@@ -817,7 +829,7 @@ func TestStage2TimeoutConstantAndFallbackResult(t *testing.T) {
 		`"rewards_app_done": false`,
 		`"attempted_app_offers_added": []`,
 		`"rewards_app_points": 0`,
-		"Worker exceeded 620s timeout and was terminated by Go Job Object",
+		"Worker exceeded 1200s timeout and was terminated by Go Job Object",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("worker_result.json missing %q\nbody:\n%s", want, body)

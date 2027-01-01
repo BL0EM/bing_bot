@@ -285,7 +285,7 @@ func HandlePostRunPowerWithConfig(
 	if opts.Manual || opts.Emergency || opts.DryRun || opts.NoSleep || !cfg.AutoSleepEnabled {
 		return false, "power-policy-skipped"
 	}
-	if exitCode != 0 && exitCode != 10 {
+	if exitCode != 0 && exitCode != 20 {
 		return false, "power-policy-skipped"
 	}
 
@@ -299,9 +299,6 @@ func HandlePostRunPowerWithConfig(
 
 	mode := strings.ToLower(strings.TrimSpace(cfg.AutoSleepMode))
 	if mode == "hibernate" {
-		if exitCode == 10 {
-			return RunCircadianHibernate(deps, logf)
-		}
 		return RunAutoHibernate(deps, logf)
 	}
 	return RunAutoSleep(deps, logf)

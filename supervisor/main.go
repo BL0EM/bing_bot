@@ -53,7 +53,7 @@ func (w *safeMultiWriter) Write(p []byte) (int, error) {
 }
 
 const (
-	stage2Timeout          = 620 * time.Second
+	stage2Timeout          = 1200 * time.Second
 	emergencyStage2Timeout = 1800 * time.Second
 )
 
@@ -289,8 +289,7 @@ func run() int {
 
 	// 2. Circadian Guard (configurable via data/config.json)
 	if shouldEnforceActiveHours(cfg, *forceHours, isManual, isEmergency) && !IsWithinActiveHours(time.Now(), cfg.ActiveStart, cfg.ActiveEnd) {
-		logf("[Circadian Guard] Outside active hours (%s - %s). Exiting with code 10.", cfg.ActiveStart, cfg.ActiveEnd)
-		HandlePostRunPowerWithConfig(cfg, 10, powerOpts, powerDeps, logf)
+		logf("[Circadian Guard] Outside active hours (%s - %s). Skipping Auto-Sleep and exiting with code 10.", cfg.ActiveStart, cfg.ActiveEnd)
 		return 10
 	}
 
@@ -436,7 +435,7 @@ func run() int {
 		return 0
 	}
 
-	// Stage 2: Tier 3 TypeScript Browser Worker (620s normal, 1800s emergency)
+	// Stage 2: Tier 3 TypeScript Browser Worker (1200s normal, 1800s emergency)
 	currentStage2Timeout := computeStage2Timeout(isEmergency)
 	updateStage("stage2_worker")
 	workerScript := filepath.Join(rootDir, "browser-worker", "dist", "index.js")
@@ -482,7 +481,9 @@ func run() int {
 	clearAwake()
 	removeRuntime()
 	releaseMutex()
-	HandlePostRunPowerWithConfig(cfg, ingestCode, powerOpts, powerDeps, logf)
+	if ingestCode == 0 || ingestCode == 20 {
+		HandlePostRunPowerWithConfig(cfg, ingestCode, powerOpts, powerDeps, logf)
+	}
 	return ingestCode
 }
 

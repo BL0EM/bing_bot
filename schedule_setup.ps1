@@ -26,14 +26,14 @@ $triggerInterval = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -Repetitio
 $triggerLogon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME -RandomDelay (New-TimeSpan -Minutes 10)
 
 # 3. Settings: Cho phep tu dong danh thuc may (-WakeToRun), chay bang pin, chay ngay neu bi lo gio, yeu cau co mang Internet,
-# gioi han thoi gian chay toi da 25 phut (PT25M) va khong chay chong len phien dang chay (IgnoreNew)
+# gioi han thoi gian chay toi da 35 phut (PT35M) va khong chay chong len phien dang chay (IgnoreNew)
 $settings = New-ScheduledTaskSettingsSet `
     -WakeToRun `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -StartWhenAvailable `
     -RunOnlyIfNetworkAvailable `
-    -ExecutionTimeLimit (New-TimeSpan -Minutes 25) `
+    -ExecutionTimeLimit (New-TimeSpan -Minutes 35) `
     -MultipleInstances IgnoreNew
 
 # 4. Kiem tra task cu de ghi de (dong the if day du dau ngoac nhon)

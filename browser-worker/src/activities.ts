@@ -7,7 +7,7 @@ import { isClosedOrCrashError, log, normalizeOfferTitle, randInt, safeCloseConte
 
 const REWARDS_URL = "https://rewards.bing.com";
 const REWARDS_EARN_URL = "https://rewards.bing.com/earn";
-const REWARDS_PANEL_FLYOUT_URL = "https://www.bing.com/rewards/panelflyout";
+const REWARDS_USERINFO_API_URL = "https://rewards.bing.com/api/getuserinfo?type=1";
 const REWARDS_DASHBOARD_URL = "https://rewards.bing.com/dashboard";
 
 async function gotoWithHttp2Retry(page: Page, targetUrl: string, timeoutMs = 20000): Promise<void> {
@@ -365,6 +365,91 @@ export async function extractBingStarBonus(page: Page): Promise<number> {
   }
 }
 
+function extractCounterGroup(raw: unknown): { cur: number; max: number } | null {
+  if (!raw) return null;
+  const items = Array.isArray(raw) ? raw : [raw];
+  let totalCur = 0;
+  let totalMax = 0;
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const rawCur = obj.pointProgress ?? obj.PointProgress;
+    const rawMax = obj.pointProgressMax ?? obj.PointProgressMax;
+    const cur = typeof rawCur === "number" ? rawCur : Number(rawCur);
+    const max = typeof rawMax === "number" ? rawMax : Number(rawMax);
+    if (Number.isFinite(cur) && Number.isFinite(max) && max > 0 && cur >= 0) {
+      totalCur += Math.trunc(cur);
+      totalMax += Math.trunc(max);
+    }
+  }
+  if (totalMax <= 0) return null;
+  return { cur: totalCur, max: totalMax };
+}
+
+function applyUserInfoToSnapshot(
+  snap: DailyProgressSnapshot,
+  data: Record<string, unknown> | null,
+  lastKnownPoints?: number | null
+): boolean {
+  if (!data || typeof data !== "object") return false;
+  const root = ((data.dashboard as Record<string, unknown>) || data) as Record<string, unknown>;
+  const us = ((root.userStatus as Record<string, unknown>) || root) as Record<string, unknown>;
+  const avail = us.availablePoints ?? root.availablePoints ?? us.balance;
+  if (typeof avail === "number" && snap.balance === null) {
+    const accepted = sanitizeScrapedPoints(avail, lastKnownPoints);
+    if (accepted !== null) {
+      snap.balance = accepted;
+    } else if (avail > 0) {
+      snap.balance = Math.trunc(avail);
+    }
+  }
+
+  const counters = ((us.counters as Record<string, unknown>) || (root.counters as Record<string, unknown>) || null);
+  let foundAnyCounter = false;
+  if (counters) {
+    const pc = extractCounterGroup(counters.pcSearch);
+    if (pc) {
+      snap.pc_cur = pc.cur;
+      snap.pc_max = pc.max;
+      snap.found_pc = true;
+      foundAnyCounter = true;
+    }
+    const mob = extractCounterGroup(counters.mobileSearch);
+    if (mob) {
+      snap.mobile_cur = mob.cur;
+      snap.mobile_max = mob.max;
+      snap.found_mobile = true;
+      foundAnyCounter = true;
+    }
+  }
+  return foundAnyCounter;
+}
+
+async function fetchRewardsUserInfo(page: Page): Promise<Record<string, unknown> | null> {
+  try {
+    const data = await page.evaluate(async (apiUrl: string) => {
+      try {
+        const resp = await fetch(apiUrl, {
+          method: "GET",
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        });
+        if (!resp.ok) return null;
+        const json = await resp.json();
+        return json && typeof json === "object" ? json : null;
+      } catch {
+        return null;
+      }
+    }, REWARDS_USERINFO_API_URL);
+    if (data && typeof data === "object") {
+      return data as Record<string, unknown>;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 export async function readDailyProgress(
   page: Page,
   lastKnownPoints?: number | null
@@ -400,25 +485,22 @@ export async function readDailyProgress(
   };
   page.on("response", onResponse);
 
-  const attemptUrls = [REWARDS_EARN_URL, REWARDS_PANEL_FLYOUT_URL, `${REWARDS_URL}/`];
+  const attemptUrls = [REWARDS_EARN_URL, `${REWARDS_URL}/`];
 
   try {
     for (let attempt = 0; attempt < attemptUrls.length; attempt++) {
       const targetUrl = attemptUrls[attempt];
-      const isFlyout = targetUrl === REWARDS_PANEL_FLYOUT_URL;
       try {
         await gotoWithHttp2Retry(page, targetUrl, 20000);
         // Wait for Microsoft hidden SSO redirect to settle after navigation commit
-        await sleep(isFlyout ? 1500 : 2000);
+        await sleep(2000);
         await page
           .waitForSelector(
-            isFlyout
-              ? '.credits, [class*="search" i], [role="progressbar"], body'
-              : '[role="progressbar"], section#moreactivities, mee-rewards-user-status-item, #id_rc',
+            '[role="progressbar"], section#moreactivities, mee-rewards-user-status-item, #id_rc',
             { timeout: 12000 }
           )
           .catch(() => {});
-        await sleep(isFlyout ? 1000 : 1500);
+        await sleep(1500);
         await dismissPopups(page);
 
         const acts = await page.evaluate(() => {
@@ -448,65 +530,73 @@ export async function readDailyProgress(
         snap.edge_browsing_done = snap.edge_browsing_done || acts.edgeBrowsing;
         snap.visual_search_done = snap.visual_search_done || acts.visualSearch;
 
-        let bodyText = await page.innerText("body").catch(() => "");
-        const hasBreakdown =
-          bodyText.includes("Desktop Bing search") ||
-          bodyText.includes("Mobile Bing search") ||
-          bodyText.includes("Tìm kiếm trên máy tính") ||
-          bodyText.includes("Tìm kiếm trên điện thoại");
-
-        if (!isFlyout && !hasBreakdown) {
-          const clicked = await page
-            .evaluate(() => {
-              const btns = Array.from(document.querySelectorAll('button, div[role="button"], a'));
-              for (const b of btns) {
-                const t = ((b as HTMLElement).innerText || "").toLowerCase();
-                if (t.includes("points breakdown") || t.includes("chi tiết điểm")) {
-                  (b as HTMLElement).click();
-                  return true;
-                }
-              }
-              return false;
-            })
-            .catch(() => false);
-          if (clicked) {
-            await sleep(1400);
-            bodyText = await page.innerText("body").catch(() => "");
-          }
-        }
-
-        const pcMatch = bodyText.match(
-          /(?:Desktop Bing search|Tìm kiếm trên máy tính|Tìm kiếm trên PC|PC search|Desktop search|PC Bing search)[\s\S]{0,100}?(\d+)\s*\/\s*(\d+)/i
-        );
-        if (pcMatch) {
-          const parsedPcCur = parseInt(pcMatch[1], 10);
-          const parsedPcMax = parseInt(pcMatch[2], 10);
-          if (parsedPcMax > 0) {
-            snap.pc_cur = parsedPcCur;
-            snap.pc_max = parsedPcMax;
-            snap.found_pc = true;
-          }
-        }
-
-        const mobMatch = bodyText.match(
-          /(?:Mobile Bing search|Tìm kiếm trên điện thoại|Tìm kiếm trên thiết bị di động|Tìm kiếm trên di động|Mobile search|Mobile App search)[\s\S]{0,100}?(\d+)\s*\/\s*(\d+)/i
-        );
-        if (mobMatch) {
-          const parsedMobCur = parseInt(mobMatch[1], 10);
-          const parsedMobMax = parseInt(mobMatch[2], 10);
-          if (parsedMobMax > 0) {
-            snap.mobile_cur = parsedMobCur;
-            snap.mobile_max = parsedMobMax;
-            snap.found_mobile = true;
-          }
-        }
-
+        // First try captured /api/getuserinfo response or direct same-session fetch on rewards.bing.com
         if (userInfoHolder.data) {
-          const root = (userInfoHolder.data.dashboard as Record<string, unknown>) || userInfoHolder.data;
-          const us = (root.userStatus as Record<string, unknown>) || root;
-          const avail = us.availablePoints ?? root.availablePoints ?? us.balance;
-          if (typeof avail === "number" && snap.balance === null) {
-            snap.balance = Math.trunc(avail);
+          applyUserInfoToSnapshot(snap, userInfoHolder.data, lastKnownPoints);
+        }
+        let apiLoadedCounters = snap.found_pc || snap.found_mobile;
+        if ((!snap.found_pc || !snap.found_mobile) && page.url().toLowerCase().includes("rewards.bing.com")) {
+          const apiData = await fetchRewardsUserInfo(page);
+          if (apiData) {
+            userInfoHolder.data = apiData;
+            apiLoadedCounters = applyUserInfoToSnapshot(snap, apiData, lastKnownPoints) || apiLoadedCounters;
+          }
+        }
+
+        if (apiLoadedCounters) {
+          log(`[Dashboard] Loaded search counters from /api/getuserinfo (PC=${snap.pc_cur}/${snap.pc_max}, Mobile=${snap.mobile_cur}/${snap.mobile_max}).`);
+        } else {
+          let bodyText = await page.innerText("body").catch(() => "");
+          const hasBreakdown =
+            bodyText.includes("Desktop Bing search") ||
+            bodyText.includes("Mobile Bing search") ||
+            bodyText.includes("Tìm kiếm trên máy tính") ||
+            bodyText.includes("Tìm kiếm trên điện thoại");
+
+          if (!hasBreakdown) {
+            const clicked = await page
+              .evaluate(() => {
+                const btns = Array.from(document.querySelectorAll('button, div[role="button"], a'));
+                for (const b of btns) {
+                  const t = ((b as HTMLElement).innerText || "").toLowerCase();
+                  if (t.includes("points breakdown") || t.includes("chi tiết điểm")) {
+                    (b as HTMLElement).click();
+                    return true;
+                  }
+                }
+                return false;
+              })
+              .catch(() => false);
+            if (clicked) {
+              await sleep(1400);
+              bodyText = await page.innerText("body").catch(() => "");
+            }
+          }
+
+          const pcMatch = bodyText.match(
+            /(?:Desktop Bing search|Tìm kiếm trên máy tính|Tìm kiếm trên PC|PC search|Desktop search|PC Bing search)[\s\S]{0,100}?(\d+)\s*\/\s*(\d+)/i
+          );
+          if (pcMatch) {
+            const parsedPcCur = parseInt(pcMatch[1], 10);
+            const parsedPcMax = parseInt(pcMatch[2], 10);
+            if (parsedPcMax > 0) {
+              snap.pc_cur = parsedPcCur;
+              snap.pc_max = parsedPcMax;
+              snap.found_pc = true;
+            }
+          }
+
+          const mobMatch = bodyText.match(
+            /(?:Mobile Bing search|Tìm kiếm trên điện thoại|Tìm kiếm trên thiết bị di động|Tìm kiếm trên di động|Mobile search|Mobile App search)[\s\S]{0,100}?(\d+)\s*\/\s*(\d+)/i
+          );
+          if (mobMatch) {
+            const parsedMobCur = parseInt(mobMatch[1], 10);
+            const parsedMobMax = parseInt(mobMatch[2], 10);
+            if (parsedMobMax > 0) {
+              snap.mobile_cur = parsedMobCur;
+              snap.mobile_max = parsedMobMax;
+              snap.found_mobile = true;
+            }
           }
         }
 

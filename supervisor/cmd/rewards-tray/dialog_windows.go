@@ -616,7 +616,7 @@ func (d *settingsDialogState) handleClick(x, y int32) {
 		// Approximate screen origin of client area using bottom-right alignment
 		originX := wr.Right - (cr.Right - cr.Left) - d.s(8)
 		originY := wr.Bottom - (cr.Bottom - cr.Top) - d.s(8)
-		ShowDarkPopupMenu(d.hwnd, originX+d.btnAddRun.Left, originY+d.btnAddRun.Bottom+d.s(2), items)
+		ShowDarkPopupMenu(d.hwnd, originX+d.btnAddRun.Left, originY+d.btnAddRun.Bottom+d.s(2), items, DarkPopupOptions{TriggerMsg: "SETTINGS_ADD_RUNNING"})
 	case strings.HasPrefix(hit, "chk:"):
 		idx, _ := strconv.Atoi(strings.TrimPrefix(hit, "chk:"))
 		if idx >= 0 && idx < len(d.apps) {

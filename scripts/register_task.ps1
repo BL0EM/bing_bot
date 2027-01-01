@@ -32,14 +32,14 @@ $triggerLogon = New-ScheduledTaskTrigger `
     -RandomDelay (New-TimeSpan -Minutes 10)
 $triggerLogon.Enabled = $false
 
-# 3. Settings: ExecutionTimeLimit = PT10M, MultipleInstances = IgnoreNew
+# 3. Settings: ExecutionTimeLimit = PT35M, MultipleInstances = IgnoreNew
 $settings = New-ScheduledTaskSettingsSet `
     -WakeToRun `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -StartWhenAvailable `
     -RunOnlyIfNetworkAvailable `
-    -ExecutionTimeLimit (New-TimeSpan -Minutes 10) `
+    -ExecutionTimeLimit (New-TimeSpan -Minutes 35) `
     -MultipleInstances IgnoreNew
 
 $existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
@@ -54,7 +54,7 @@ try {
         -Trigger @($triggerInterval, $triggerLogon) `
         -Settings $settings `
         -User $env:USERNAME `
-        -Description "MS Rewards Bot Phase 9.0 Polyglot - Go Kernel Supervisor (PT4H, PT10M, IgnoreNew)" `
+        -Description "MS Rewards Bot Phase 9.0 Polyglot - Go Kernel Supervisor (PT4H, PT35M, IgnoreNew)" `
         -Force `
         -ErrorAction Stop | Out-Null
 
