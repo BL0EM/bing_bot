@@ -453,8 +453,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
     height: 44px;
     border-radius: 14px;
     background: #fff3bf;
-    border: 2.5px solid var(--ink);
-    box-shadow: 0 3px 0 var(--ink);
+    border: 2px solid var(--ink);
+    box-shadow: 0 2px 0 rgba(43, 45, 66, 0.2);
     pointer-events: none;
     opacity: 0;
     will-change: transform, height, opacity;
@@ -650,32 +650,32 @@ HTML_PAGE = r"""<!DOCTYPE html>
     z-index: 1;
   }
 
-  /* Cartoon Bouncy Switch */
-  .switch { position: relative; width: 44px; height: 26px; flex-shrink: 0; }
-  .switch input { opacity: 0; width: 0; height: 0; }
+  /* Cartoon Bouncy Switch (pixel-perfect symmetric alignment) */
+  .switch { position: relative; width: 46px; height: 26px; flex-shrink: 0; display: inline-block; }
+  .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
   .slider {
     position: absolute;
     inset: 0;
     border-radius: 999px;
     background: #e2e8f0;
-    border: 2.5px solid var(--ink);
+    border: 2px solid var(--ink);
     transition: background 0.25s ease;
-    cursor: pointer;
   }
   .slider::before {
     content: "";
     position: absolute;
-    width: 17px;
-    height: 17px;
-    left: 2.5px;
-    top: 2px;
+    width: 16px;
+    height: 16px;
+    left: 3px;
+    top: 3px;
     border-radius: 50%;
     background: #fff;
     border: 2px solid var(--ink);
+    box-sizing: border-box;
     transition: transform 0.36s var(--bounce);
   }
   .switch input:checked + .slider { background: var(--mint); }
-  .switch input:checked + .slider::before { transform: translateX(17px); }
+  .switch input:checked + .slider::before { transform: translateX(20px); }
 
   /* Comic Stepper */
   .stepper {
