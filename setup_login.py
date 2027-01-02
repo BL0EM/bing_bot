@@ -14,9 +14,9 @@ from patchright.sync_api import sync_playwright
 # This avoids issues with stream wrapping in subprocesses
 
 
-# Thư mục gốc project
+# Thư mục gốc project (lưu trực tiếp vào profiles/default cho Phase 9.0)
 ROOT_DIR = Path(__file__).parent.resolve()
-PROFILES_DIR = ROOT_DIR / "profiles"
+PROFILES_DIR = ROOT_DIR / "profiles" / "default"
 DESKTOP_PROFILE = PROFILES_DIR / "desktop"
 MOBILE_PROFILE = PROFILES_DIR / "mobile"
 

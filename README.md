@@ -34,25 +34,16 @@
 ### 4. Đọc lại tiến độ search ngay sau bước Mobile ([browser-worker/src/index.ts](browser-worker/src/index.ts))
 - Bổ sung bước đọc lại `pc_cur/pc_max`, `mobile_cur/mobile_max` và `points_after` ngay sau khi hoàn tất lượt search Mobile để phản ánh chính xác tiến độ mới nhất trong `worker_result.json` và `daily_status.json`.
 
-### 5. Hướng dẫn chạy nhanh bản nâng cấp (Phase 9.0 Polyglot)
-```cmd
-# 1. Cài Python dependencies & patchright
-setup.ps1 -SkipLogin -SkipTaskScheduler
+### 5. Hướng dẫn sử dụng cực dễ (cho người không rành máy tính)
+1. **Cài đặt lần đầu (1 cú nhấp đúp)**: mở file **`setup_all.bat`** — tự cài Python `.venv`, tự build `browser-worker`, rồi tự mở giao diện chính.
+2. **Mở giao diện trực quan hằng ngày**: nhấp đúp **`Mo_Cong_Cu.bat`** (không hiện cửa sổ dòng lệnh đen).
+   - Bấm **🔑 Đăng nhập tài khoản** (chỉ làm 1 lần đầu; tự lưu thẳng vào `profiles/default/`).
+   - Bấm **▶ Bắt đầu kiếm điểm ngay** — tự chạy đến khi **MAX `90/90` PC & `60/60` Mobile** rồi hiện thông báo hoàn thành + ghi tóm tắt `data/daily_summary.txt`.
+   - Bấm **⏰ Tự chạy khi mở máy (sau 5 phút)** để bật/tắt lịch chạy tự động bằng 1 click.
+   - Bấm **🧹 Dọn rác & nhẹ máy** để xóa cache tạm & log cũ (> 60 ngày) mà vẫn giữ nguyên đăng nhập.
+   - Tự phát hiện khi phiên đăng nhập Microsoft hết hạn và hiện thông báo nhắc đăng nhập lại.
 
-# 2. Build TypeScript Browser Worker
-cd browser-worker
-npm install
-npm run build
-cd ..
-
-# 3. Đăng nhập 1 lần (sau đó copy profiles\desktop & profiles\mobile vào profiles\default\)
-.\.venv\Scripts\python.exe setup_login.py --both
-
-# 4. Chạy tự động đến khi MAX điểm search (90/90 PC & 60/60 Mobile)
-run_polyglot.bat --debug    # Hiện trình duyệt để theo dõi
-run_polyglot.bat            # Chạy ngầm
-run_polyglot.bat --once     # Chỉ chạy 1 đợt để test
-```
+*(Hoặc dùng dòng lệnh nhanh qua `run_polyglot.bat`, `run_polyglot.bat --debug`, `run_polyglot.bat --once`.)*
 
 > **Test riêng app Microsoft Rewards Desktop** (không chạy lại search/web):
 > ```cmd
