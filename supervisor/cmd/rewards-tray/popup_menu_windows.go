@@ -885,12 +885,12 @@ func (s *popupSession) paintLevel(lvl *popupLevel) {
 		alphaScale = 0.25 + 0.75*e
 	}
 
-	// Matching cartoon pastel cream -> soft sky frosted background (#FFFDF4 -> #E6F8FF)
-	topA := uint8(math.Round(248.0 * alphaScale))
-	botA := uint8(math.Round(250.0 * alphaScale))
-	surf.fillGlassBackground(0xFF, 0xFD, 0xF4, topA, 0xE6, 0xF8, 0xFF, botA)
+	// Vibrant 3D cartoon pastel gradient (#FFF4CC sunny cream -> #D9F7FF sky mint)
+	topA := uint8(math.Round(250.0 * alphaScale))
+	botA := uint8(math.Round(252.0 * alphaScale))
+	surf.fillGlassBackground(0xFF, 0xF4, 0xCC, topA, 0xD9, 0xF7, 0xFF, botA)
 
-	// Matching cartoon dark ink outer rim (#2B2D42)
+	// Crisp comic dark ink outer rim (#2B2D42)
 	outerR := float64(scalePx(14, dpi))
 	surf.drawRoundedRectBorder(RectI{Left: 0, Top: 0, Right: w, Bottom: h}, outerR, 2.0, 0x2B, 0x2D, 0x42, uint8(math.Round(255*alphaScale)))
 
@@ -940,7 +940,7 @@ func (s *popupSession) paintLevel(lvl *popupLevel) {
 			continue
 		}
 
-		// Checkmark (cartoon mint #059669 when enabled/checked)
+		// Colorful 3D cartoon dot badge on left column when not checked (makes every row pop with color!)
 		if it.Checked {
 			chkR, chkG, chkB := uint8(0x05), uint8(0x96), uint8(0x69)
 			chkA := uint8(math.Round(255 * alphaScale))
@@ -951,6 +951,24 @@ func (s *popupSession) paintLevel(lvl *popupLevel) {
 			chkX := (lvl.checkColW-chkSz)/2 + scalePx(3, dpi)
 			chkY := rc.Top + (rc.Bottom-rc.Top-chkSz)/2
 			surf.drawCheckmarkAA(chkX, chkY, chkSz, chkR, chkG, chkB, chkA)
+		} else if !it.Disabled {
+			palette := [5][3]uint8{
+				{0x06, 0xD6, 0xA0}, // mint
+				{0x4C, 0xC9, 0xF0}, // sky
+				{0xFF, 0xD1, 0x66}, // sun
+				{0xA7, 0x8B, 0xFA}, // purple
+				{0xFF, 0x6B, 0x6B}, // coral
+			}
+			c := palette[i%len(palette)]
+			if it.Danger {
+				c = [3]uint8{0xFF, 0x6B, 0x6B}
+			}
+			dotSz := scalePx(9, dpi)
+			dotX := (lvl.checkColW-dotSz)/2 + scalePx(4, dpi)
+			dotY := rc.Top + (rc.Bottom-rc.Top-dotSz)/2
+			dotRc := RectI{Left: dotX, Top: dotY, Right: dotX + dotSz, Bottom: dotY + dotSz}
+			surf.fillRoundedRect(dotRc, float64(dotSz)*0.5, c[0], c[1], c[2], uint8(math.Round(245*alphaScale)))
+			surf.drawRoundedRectBorder(dotRc, float64(dotSz)*0.5, 1.2, 0x2B, 0x2D, 0x42, uint8(math.Round(230*alphaScale)))
 		}
 
 		// Submenu chevron (dark ink, sky accent while open)

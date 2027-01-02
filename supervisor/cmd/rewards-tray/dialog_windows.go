@@ -56,25 +56,25 @@ const (
 	dlgCtrlSleepWait    = 105
 	dlgCtrlMaxEmergency = 106
 
-	// Dark settings color palette
-	colDlgBgARGB         = 0xFF202020
-	colDlgCardARGB       = 0xFF2B2B2B
-	colDlgCardBorderARGB = 0xFF383838
-	colDlgInputBgARGB    = 0xFF1E1E1E
-	colDlgInputBorder    = 0xFF454545
-	colDlgInputFocus     = 0xFF4CC2FF
-	colDlgListBgARGB     = 0xFF242424
-	colDlgListBorder     = 0xFF3A3A3A
-	colDlgAccentARGB     = 0xFF0078D4
-	colDlgAccentHover    = 0xFF198CE0
-	colDlgBtnARGB        = 0xFF333333
-	colDlgBtnHover       = 0xFF3F3F3F
-	colDlgBtnBorder      = 0xFF484848
-	colDlgDangerHover    = 0xFF4A2B2B
-	colDlgSwitchOffARGB  = 0xFF4E4E4E
-	colDlgTextRGB        = 0xF3F3F3
-	colDlgMutedRGB       = 0x9A9A9A
-	colDlgErrRGB         = 0xF87171
+	// Colorful Cartoon Material 3 settings color palette
+	colDlgBgARGB         = 0xFFFFF6DC
+	colDlgCardARGB       = 0xFFFFFFFF
+	colDlgCardBorderARGB = 0xFF2B2D42
+	colDlgInputBgARGB    = 0xFFF8FAFC
+	colDlgInputBorder    = 0xFFCBD5E1
+	colDlgInputFocus     = 0xFF06D6A0
+	colDlgListBgARGB     = 0xFFF8FAFC
+	colDlgListBorder     = 0xFFCBD5E1
+	colDlgAccentARGB     = 0xFF06D6A0
+	colDlgAccentHover    = 0xFF10B981
+	colDlgBtnARGB        = 0xFFFFF3BF
+	colDlgBtnHover       = 0xFFFFD166
+	colDlgBtnBorder      = 0xFF2B2D42
+	colDlgDangerHover    = 0xFFFFD6D6
+	colDlgSwitchOffARGB  = 0xFFCBD5E1
+	colDlgTextRGB        = 0x2B2D42
+	colDlgMutedRGB       = 0x64748B
+	colDlgErrRGB         = 0xDC2626
 )
 
 type openFileNameW struct {
@@ -651,7 +651,7 @@ func settingsDialogWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uin
 		return 0
 	case wmCtlColorEdit:
 		_, _, _ = procSetTextColor.Call(wParam, rgbToColorRef(colDlgTextRGB))
-		_, _, _ = procSetBkColor.Call(wParam, rgbToColorRef(0x1E1E1E))
+		_, _, _ = procSetBkColor.Call(wParam, rgbToColorRef(0xF8FAFC))
 		return d.editBrush
 	case wmCommand:
 		notifyCode := (wParam >> 16) & 0xFFFF
@@ -763,7 +763,7 @@ func ShowSettingsDialog(owner windows.Handle, cfg shared.Config, onSave func(upd
 		fields:      make(map[int]*dlgEditField),
 		onSave:      onSave,
 	}
-	d.editBrush, _, _ = procCreateSolidBrush.Call(rgbToColorRef(0x1E1E1E))
+	d.editBrush, _, _ = procCreateSolidBrush.Call(rgbToColorRef(0xF8FAFC))
 
 	d.clientW = d.s(540)
 	d.clientH = d.s(548)
@@ -810,7 +810,7 @@ func ShowSettingsDialog(owner windows.Handle, cfg shared.Config, onSave func(upd
 	settingsDlgMu.Unlock()
 
 	classPtr, _ := windows.UTF16PtrFromString(settingsDialogClassName)
-	titlePtr, _ := windows.UTF16PtrFromString("Cài đặt chi tiết — MS Rewards Bot")
+	titlePtr, _ := windows.UTF16PtrFromString("Cài đặt chi tiết — Công cụ kiếm tiền tiêu vặt")
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 
 	// Center window inside monitor work area

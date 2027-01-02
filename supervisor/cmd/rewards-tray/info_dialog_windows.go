@@ -170,26 +170,26 @@ func (d *infoDialogState) paint() {
 	}
 	surf := d.surf
 
-	// Frosted dark Acrylic background tint
-	surf.fillGlassBackground(0x22, 0x26, 0x2E, 184, 0x16, 0x18, 0x1E, 202)
-	surf.drawSpecularOuterBorder(float64(d.s(8)), 42, 18)
+	// Vibrant 3D cartoon pastel background (#FFF4CC -> #D9F7FF)
+	surf.fillGlassBackground(0xFF, 0xF4, 0xCC, 250, 0xD9, 0xF7, 0xFF, 252)
+	surf.drawRoundedRectBorder(RectI{Left: 0, Top: 0, Right: d.clientW, Bottom: d.clientH}, float64(d.s(12)), 2.0, 0x2B, 0x2D, 0x42, 250)
 
-	// Header Glass Card
+	// Header Card
 	hc := d.headerCard
-	surf.fillRoundedRect(hc, float64(d.s(10)), 255, 255, 255, 15)
-	surf.drawRoundedRectBorder(hc, float64(d.s(10)), 1.0, 255, 255, 255, 30)
+	surf.fillRoundedRect(hc, float64(d.s(12)), 255, 255, 255, 252)
+	surf.drawRoundedRectBorder(hc, float64(d.s(12)), 2.0, 0x2B, 0x2D, 0x42, 255)
 
 	logoSz := d.s(36)
-	if sp := getBingLogoSprite("pending", logoSz); sp != nil {
+	if sp := getBingLogoSprite("done", logoSz); sp != nil {
 		surf.blitSpritePremul(sp, hc.Left+d.s(14), hc.Top+d.s(14), 1.0)
 	}
 	textLeft := hc.Left + d.s(14) + logoSz + d.s(14)
-	drawCrispTextBGRA(surf, d.textCache, d.fontDisplay, d.s(16), fwSemiBold, "MS Rewards Auto-Pilot",
+	drawCrispTextBGRA(surf, d.textCache, d.fontDisplay, d.s(16), fwSemiBold, "Công cụ kiếm tiền tiêu vặt",
 		RectI{Left: textLeft, Top: hc.Top + d.s(12), Right: hc.Right - d.s(14), Bottom: hc.Top + d.s(34)},
-		dtLeft|dtVCenter, 0xF5, 0xF7, 0xFA, 255)
-	drawCrispTextBGRA(surf, d.textCache, d.fontSmall, d.s(12), fwNormal, "Polyglot Supervisor • Windows 11 Acrylic Tray",
+		dtLeft|dtVCenter, 0x2B, 0x2D, 0x42, 255)
+	drawCrispTextBGRA(surf, d.textCache, d.fontSmall, d.s(12), fwNormal, "Bản nâng cấp BienLon • Giao diện Hoạt hình 3D",
 		RectI{Left: textLeft, Top: hc.Top + d.s(33), Right: hc.Right - d.s(14), Bottom: hc.Top + d.s(52)},
-		dtLeft|dtVCenter, 0xA3, 0xAC, 0xB9, 240)
+		dtLeft|dtVCenter, 0x64, 0x74, 0x8B, 245)
 
 	// Status chips row inside Header Card
 	chipY := hc.Top + d.s(62)
@@ -197,27 +197,27 @@ func (d *infoDialogState) paint() {
 	chip1Text := fmt.Sprintf("PID %d • Session %d", os.Getpid(), getCurrentSessionID())
 	chip1W := d.textCache.measureWidth(d.fontSmall, d.s(11), fwMedium, chip1Text) + d.s(16)
 	c1 := RectI{Left: hc.Left + d.s(14), Top: chipY, Right: hc.Left + d.s(14) + chip1W, Bottom: chipY + chipH}
-	surf.fillRoundedRect(c1, float64(chipH)*0.5, 52, 211, 153, 34)
-	surf.drawRoundedRectBorder(c1, float64(chipH)*0.5, 1.0, 52, 211, 153, 74)
-	drawCrispTextBGRA(surf, d.textCache, d.fontSmall, d.s(11), fwMedium, chip1Text, c1, dtCenter|dtVCenter, 0x86, 0xEF, 0xAC, 250)
+	surf.fillRoundedRect(c1, float64(chipH)*0.5, 0x06, 0xD6, 0xA0, 250)
+	surf.drawRoundedRectBorder(c1, float64(chipH)*0.5, 1.5, 0x2B, 0x2D, 0x42, 255)
+	drawCrispTextBGRA(surf, d.textCache, d.fontSmall, d.s(11), fwMedium, chip1Text, c1, dtCenter|dtVCenter, 0x2B, 0x2D, 0x42, 255)
 
-	chip2Text := fmt.Sprintf("Task: %s (PT35M • WakeToRun)", taskSchedName)
+	chip2Text := fmt.Sprintf("Task: %s", taskSchedName)
 	chip2W := d.textCache.measureWidth(d.fontSmall, d.s(11), fwMedium, chip2Text) + d.s(16)
 	c2 := RectI{Left: c1.Right + d.s(8), Top: chipY, Right: c1.Right + d.s(8) + chip2W, Bottom: chipY + chipH}
 	if c2.Right > hc.Right-d.s(14) {
 		c2.Right = hc.Right - d.s(14)
 	}
-	surf.fillRoundedRect(c2, float64(chipH)*0.5, 255, 255, 255, 18)
-	surf.drawRoundedRectBorder(c2, float64(chipH)*0.5, 1.0, 255, 255, 255, 32)
-	drawCrispTextBGRA(surf, d.textCache, d.fontSmall, d.s(11), fwMedium, chip2Text, c2, dtCenter|dtVCenter, 0xD1, 0xD5, 0xDB, 245)
+	surf.fillRoundedRect(c2, float64(chipH)*0.5, 0xFF, 0xD1, 0x66, 250)
+	surf.drawRoundedRectBorder(c2, float64(chipH)*0.5, 1.5, 0x2B, 0x2D, 0x42, 255)
+	drawCrispTextBGRA(surf, d.textCache, d.fontSmall, d.s(11), fwMedium, chip2Text, c2, dtCenter|dtVCenter, 0x2B, 0x2D, 0x42, 255)
 
-	// Paths Glass Card
+	// Paths Card
 	pc := d.pathsCard
-	surf.fillRoundedRect(pc, float64(d.s(10)), 255, 255, 255, 14)
-	surf.drawRoundedRectBorder(pc, float64(d.s(10)), 1.0, 255, 255, 255, 28)
+	surf.fillRoundedRect(pc, float64(d.s(12)), 255, 255, 255, 252)
+	surf.drawRoundedRectBorder(pc, float64(d.s(12)), 2.0, 0x2B, 0x2D, 0x42, 255)
 	drawCrispTextBGRA(surf, d.textCache, d.fontDisplay, d.s(12), fwSemiBold, "Đường dẫn & tệp hệ thống",
 		RectI{Left: pc.Left + d.s(14), Top: pc.Top + d.s(10), Right: pc.Right - d.s(14), Bottom: pc.Top + d.s(28)},
-		dtLeft|dtVCenter, 0xE5, 0xE9, 0xF0, 245)
+		dtLeft|dtVCenter, 0x2B, 0x2D, 0x42, 255)
 
 	for i, r := range d.rows {
 		rowTop := r.btnOpen.Top - d.s(8)
@@ -227,7 +227,7 @@ func (d *infoDialogState) paint() {
 		textRight := r.btnOpen.Left - d.s(10)
 		drawCrispTextBGRA(surf, d.textCache, d.fontBody, d.s(12), fwMedium, r.label,
 			RectI{Left: pc.Left + d.s(14), Top: rowTop + d.s(4), Right: textRight, Bottom: rowTop + d.s(21)},
-			dtLeft|dtVCenter, 0xF5, 0xF7, 0xFA, 250)
+			dtLeft|dtVCenter, 0x2B, 0x2D, 0x42, 255)
 		drawCrispTextBGRA(surf, d.textCache, d.fontSmall, d.s(11), fwNormal, r.path,
 			RectI{Left: pc.Left + d.s(14), Top: rowTop + d.s(20), Right: textRight, Bottom: rowTop + d.s(37)},
 			dtLeft|dtVCenter, 0x9F, 0xA8, 0xB6, 235)
@@ -416,7 +416,7 @@ func ShowInfoDialog(owner windows.Handle, rootDir string) {
 	infoDlgMu.Unlock()
 
 	classPtr, _ := windows.UTF16PtrFromString(infoDialogClassName)
-	titlePtr, _ := windows.UTF16PtrFromString("Thông tin & đường dẫn — MS Rewards Bot")
+	titlePtr, _ := windows.UTF16PtrFromString("Thông tin & đường dẫn — Công cụ kiếm tiền tiêu vặt")
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	hwnd, _, _ := procCreateWindowExW.Call(
 		0,

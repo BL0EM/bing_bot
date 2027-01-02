@@ -7,6 +7,8 @@ Chạy thuần Python stdlib + mở bằng Microsoft Edge --app= (không cần c
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.wintypes as wintypes
 import datetime
 import json
 import os
@@ -44,6 +46,118 @@ UI_PROFILE_DIR = DATA_DIR / "ui_profile"
 
 def _no_window_flags() -> int:
     return subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+
+
+# --- Win32 Frameless Window Helpers (strips black Edge title bar for macOS traffic-light bar) ---
+_UI_HWND: int = 0
+
+if sys.platform == "win32":
+    _user32 = ctypes.windll.user32
+    _dwmapi = ctypes.windll.dwmapi
+    _GWL_STYLE = -16
+    _WS_CAPTION = 0x00C00000
+    _WS_THICKFRAME = 0x00040000
+    _SWP_NOSIZE = 0x0001
+    _SWP_NOMOVE = 0x0002
+    _SWP_NOZORDER = 0x0004
+    _SWP_FRAMECHANGED = 0x0020
+    _SW_MINIMIZE = 6
+    _SW_MAXIMIZE = 3
+    _SW_RESTORE = 9
+    _WM_NCLBUTTONDOWN = 0x00A1
+    _WM_CLOSE = 0x0010
+    _HTCAPTION = 2
+    _DWMWA_WINDOW_CORNER_PREFERENCE = 33
+    _DWMWCP_ROUND = 2
+
+
+def _find_ui_hwnd() -> int:
+    global _UI_HWND
+    if sys.platform != "win32":
+        return 0
+    if _UI_HWND and _user32.IsWindow(_UI_HWND):
+        return _UI_HWND
+    found = [0]
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def _enum_cb(hwnd: int, _lp: int) -> bool:
+        if not _user32.IsWindowVisible(hwnd):
+            return True
+        buf = ctypes.create_unicode_buffer(256)
+        _user32.GetWindowTextW(hwnd, buf, 256)
+        if "Công cụ kiếm tiền tiêu vặt" in buf.value:
+            cls = ctypes.create_unicode_buffer(128)
+            _user32.GetClassNameW(hwnd, cls, 128)
+            if "Chrome_WidgetWin" in cls.value:
+                found[0] = hwnd
+                return False
+        return True
+
+    _user32.EnumWindows(_enum_cb, 0)
+    if found[0]:
+        _UI_HWND = found[0]
+    return _UI_HWND
+
+
+def _apply_frameless_style_async() -> None:
+    if sys.platform != "win32":
+        return
+
+    def _worker() -> None:
+        for _ in range(40):
+            hwnd = _find_ui_hwnd()
+            if hwnd:
+                style = _user32.GetWindowLongW(hwnd, _GWL_STYLE)
+                new_style = style & ~_WS_CAPTION
+                _user32.SetWindowLongW(hwnd, _GWL_STYLE, new_style)
+                pref = ctypes.c_int(_DWMWCP_ROUND)
+                try:
+                    _dwmapi.DwmSetWindowAttribute(
+                        hwnd,
+                        _DWMWA_WINDOW_CORNER_PREFERENCE,
+                        ctypes.byref(pref),
+                        ctypes.sizeof(pref),
+                    )
+                except Exception:
+                    pass
+                _user32.SetWindowPos(
+                    hwnd,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOZORDER | _SWP_FRAMECHANGED,
+                )
+                return
+            time.sleep(0.15)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def _win_action(action: str) -> bool:
+    if sys.platform != "win32":
+        return False
+    hwnd = _find_ui_hwnd()
+    if not hwnd:
+        return False
+    if action == "drag":
+        _user32.ReleaseCapture()
+        _user32.SendMessageW(hwnd, _WM_NCLBUTTONDOWN, _HTCAPTION, 0)
+        return True
+    if action == "minimize":
+        _user32.ShowWindow(hwnd, _SW_MINIMIZE)
+        return True
+    if action == "maximize":
+        if _user32.IsZoomed(hwnd):
+            _user32.ShowWindow(hwnd, _SW_RESTORE)
+        else:
+            _user32.ShowWindow(hwnd, _SW_MAXIMIZE)
+        return True
+    if action == "close":
+        _user32.PostMessageW(hwnd, _WM_CLOSE, 0, 0)
+        return True
+    return False
 
 
 class AppState:
@@ -372,12 +486,67 @@ HTML_PAGE = r"""<!DOCTYPE html>
     padding: 0;
     -webkit-font-smoothing: antialiased;
     user-select: none;
-    cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M5 4 L21 13.5 L13.8 15.6 L11.2 23 Z' fill='%23ffd166' stroke='%232b2d42' stroke-width='2.6' stroke-linejoin='round' stroke-linecap='round'/%3E%3Ccircle cx='18.5' cy='21' r='3' fill='%2306d6a0' stroke='%232b2d42' stroke-width='1.8'/%3E%3C/svg%3E") 5 4, auto;
+    cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='30' height='30' viewBox='0 0 30 30'%3E%3Cpath d='M5 4 L22 14 L14.2 16.2 L11.5 24 Z' fill='%23ffd166' stroke='%232b2d42' stroke-width='2.6' stroke-linejoin='round' stroke-linecap='round'/%3E%3Ccircle cx='20' cy='22' r='3.2' fill='%2306d6a0' stroke='%232b2d42' stroke-width='1.8'/%3E%3C/svg%3E") 5 4, auto;
   }
 
-  button, a, label, .switch, .slider, .step-btn, .log-toggle, input[type="checkbox"] {
-    cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M5 4 L21 13.5 L13.8 15.6 L11.2 23 Z' fill='%2306d6a0' stroke='%232b2d42' stroke-width='2.6' stroke-linejoin='round' stroke-linecap='round'/%3E%3Ccircle cx='20' cy='7' r='3' fill='%23ffd166' stroke='%232b2d42' stroke-width='1.8'/%3E%3C/svg%3E") 5 4, pointer !important;
+  button, a, label, .switch, .slider, .step-btn, .log-toggle, .tl-btn, input[type="checkbox"] {
+    cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M13 4 C13 2.5 16.5 2.5 16.5 4 L16.5 12.5 L18.5 12.5 C20 12.5 21 13.5 21 14.8 L22.5 14.8 C24 14.8 25 15.8 25 17.2 L25 21.5 C25 25.2 22.2 27.5 18.2 27.5 L13.8 27.5 C10.8 27.5 8.8 25.5 7.4 22.8 L5.2 18.4 C4.4 16.8 6.4 15.1 7.9 16.1 L11 18.2 L11 4 C11 2.5 13 2.5 13 4 Z' fill='%23ffffff' stroke='%232b2d42' stroke-width='2.4' stroke-linejoin='round' stroke-linecap='round'/%3E%3Crect x='10.5' y='24.5' width='12' height='4.5' rx='2.2' fill='%23ffd166' stroke='%232b2d42' stroke-width='2.2'/%3E%3Ccircle cx='14.7' cy='6.2' r='1.3' fill='%2306d6a0'/%3E%3C/svg%3E") 13 4, pointer !important;
   }
+
+  /* macOS Traffic-Light Colorful Cartoon Title Bar */
+  .mac-bar {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    width: 100%;
+    max-width: 460px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    margin-bottom: 10px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #ffe5ec 0%, #fff3bf 48%, #d8f8ff 100%);
+    border: 2.5px solid var(--ink);
+    box-shadow: 0 4px 0 var(--ink), 0 8px 20px rgba(43, 45, 66, 0.14);
+  }
+  .mac-lights {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .tl-btn {
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    border: 2px solid var(--ink);
+    display: grid;
+    place-items: center;
+    font-size: 9px;
+    font-weight: 900;
+    line-height: 1;
+    color: transparent;
+    transition: transform 0.22s var(--bounce), color 0.16s ease;
+  }
+  .mac-lights:hover .tl-btn { color: var(--ink); }
+  .tl-btn:hover { transform: scale(1.22); }
+  .tl-btn:active { transform: scale(0.9); }
+  .tl-close { background: #ff5f57; }
+  .tl-min { background: #febc2e; }
+  .tl-max { background: #28c840; }
+
+  .mac-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 800;
+    color: var(--ink);
+    letter-spacing: -0.01em;
+    pointer-events: none;
+  }
+  .mac-title img { width: 18px; height: 18px; border-radius: 5px; }
+  .mac-spacer { width: 58px; }
 
   body {
     font-family: "Segoe UI Variable Display", "Segoe UI Rounded", "Segoe UI", system-ui, sans-serif;
@@ -769,6 +938,20 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div class="bubble b3"></div>
 
   <div class="shell">
+    <!-- Custom Colorful macOS Traffic-Light Title Bar -->
+    <div id="macBar" class="mac-bar">
+      <div class="mac-lights">
+        <button id="winClose" class="tl-btn tl-close" title="Đóng">×</button>
+        <button id="winMin" class="tl-btn tl-min" title="Thu nhỏ">−</button>
+        <button id="winMax" class="tl-btn tl-max" title="Phóng to">+</button>
+      </div>
+      <div class="mac-title">
+        <img src="/app_icon.png" alt="" />
+        <span>Công cụ kiếm tiền tiêu vặt</span>
+      </div>
+      <div class="mac-spacer"></div>
+    </div>
+
     <!-- Hero Card -->
     <div class="card hero">
       <div class="hero-top">
@@ -1127,6 +1310,19 @@ HTML_PAGE = r"""<!DOCTYPE html>
   $('btnClean').addEventListener('click', async () => { showToast('Đang dọn rác…'); showToast((await post('/api/cleanup')).message || 'Dọn xong!'); refresh(); });
   $('logToggle').addEventListener('click', () => { $('logWrap').classList.toggle('open'); $('logChev').classList.toggle('open'); });
 
+  // Wire macOS traffic-light buttons + native frameless dragging
+  $('winClose').addEventListener('click', (e) => { e.stopPropagation(); post('/api/window/close'); window.close(); });
+  $('winMin').addEventListener('click', (e) => { e.stopPropagation(); post('/api/window/minimize'); });
+  $('winMax').addEventListener('click', (e) => { e.stopPropagation(); post('/api/window/maximize'); });
+  $('macBar').addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.tl-btn') || e.button !== 0) return;
+    post('/api/window/drag');
+  });
+  $('macBar').addEventListener('dblclick', (e) => {
+    if (e.target.closest('.tl-btn')) return;
+    post('/api/window/maximize');
+  });
+
   refresh();
   setInterval(refresh, 2500);
   setInterval(() => fetch('/api/heartbeat', { method: 'POST' }).catch(() => {}), 5000);
@@ -1258,6 +1454,11 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg = STATE.cleanup()
             self._send_json({"ok": ok, "message": msg})
             return
+        if path in ("/api/window/drag", "/api/window/minimize", "/api/window/maximize", "/api/window/close"):
+            act = path.rsplit("/", 1)[-1]
+            ok = _win_action(act)
+            self._send_json({"ok": ok})
+            return
         self.send_response(HTTPStatus.NOT_FOUND)
         self.end_headers()
 
@@ -1308,7 +1509,7 @@ def main() -> None:
                 edge,
                 f"--app={url}",
                 f"--user-data-dir={UI_PROFILE_DIR}",
-                "--window-size=500,820",
+                "--window-size=500,840",
                 "--disable-features=msEdgeSidebarV2,Translate",
                 "--disable-extensions",
                 "--no-first-run",
@@ -1317,6 +1518,7 @@ def main() -> None:
             ],
             cwd=str(ROOT_DIR),
         )
+        _apply_frameless_style_async()
     else:
         import webbrowser
         webbrowser.open(url)
