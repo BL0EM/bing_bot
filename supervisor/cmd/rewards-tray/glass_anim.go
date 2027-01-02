@@ -10,6 +10,8 @@ type GlassAnimState struct {
 	Initialized    bool
 	CurY           float64
 	CurH           float64
+	VelY           float64
+	VelH           float64
 	CurAlpha       float64
 	CurX           float64
 	CurDangerMix   float64
@@ -22,7 +24,8 @@ type GlassAnimState struct {
 	RevealDir      float64 // -1 slide left, +1 slide right
 }
 
-// stepGlassAnim advances the sliding glass capsule and submenu reveal animation by dtMs milliseconds.
+// stepGlassAnim advances the sliding glass capsule using damped spring physics
+// and advances submenu reveal animation by dtMs milliseconds.
 // Returns true while any value is still moving so the caller can stop the timer at 0% idle CPU.
 func stepGlassAnim(st *GlassAnimState, dtMs float64) bool {
 	if st == nil {
@@ -35,12 +38,17 @@ func stepGlassAnim(st *GlassAnimState, dtMs float64) bool {
 		dtMs = 50.0
 	}
 
+	dt := dtMs / 1000.0
+	const stiffness = 360.0
+	const damping = 26.0
 	k := 1.0 - math.Pow(1.0-0.30, dtMs/15.0)
 	kx := 1.0 - math.Pow(1.0-0.30*0.85, dtMs/15.0)
 
 	if !st.Initialized && st.TargetAlpha > 0 {
 		st.CurY = st.TargetY
 		st.CurH = st.TargetH
+		st.VelY = 0
+		st.VelH = 0
 		st.CurX = st.TargetX
 		st.CurDangerMix = st.TargetDanger
 		st.CurAlpha = 0
@@ -50,19 +58,27 @@ func stepGlassAnim(st *GlassAnimState, dtMs float64) bool {
 	active := false
 
 	if st.Initialized {
-		st.CurY += (st.TargetY - st.CurY) * k
-		st.CurH += (st.TargetH - st.CurH) * k
+		ay := (st.TargetY-st.CurY)*stiffness - st.VelY*damping
+		st.VelY += ay * dt
+		st.CurY += st.VelY * dt
+
+		ah := (st.TargetH-st.CurH)*stiffness - st.VelH*damping
+		st.VelH += ah * dt
+		st.CurH += st.VelH * dt
+
 		st.CurAlpha += (st.TargetAlpha - st.CurAlpha) * k
 		st.CurX += (st.TargetX - st.CurX) * kx
 		st.CurDangerMix += (st.TargetDanger - st.CurDangerMix) * k
 
-		if math.Abs(st.TargetY-st.CurY) < 0.5 {
+		if math.Abs(st.TargetY-st.CurY) < 0.4 && math.Abs(st.VelY) < 4.0 {
 			st.CurY = st.TargetY
+			st.VelY = 0
 		} else {
 			active = true
 		}
-		if math.Abs(st.TargetH-st.CurH) < 0.5 {
+		if math.Abs(st.TargetH-st.CurH) < 0.4 && math.Abs(st.VelH) < 4.0 {
 			st.CurH = st.TargetH
+			st.VelH = 0
 		} else {
 			active = true
 		}
@@ -84,6 +100,8 @@ func stepGlassAnim(st *GlassAnimState, dtMs float64) bool {
 
 		if st.TargetAlpha == 0 && st.CurAlpha == 0 {
 			st.Initialized = false
+			st.VelY = 0
+			st.VelH = 0
 		}
 	}
 

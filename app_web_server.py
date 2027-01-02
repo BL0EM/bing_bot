@@ -339,26 +339,23 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <title>Công cụ kiếm tiền tiêu vặt</title>
 <style>
   :root {
-    --bg-base: #141517;
-    --surface: rgba(34, 35, 38, 0.92);
-    --surface-top: rgba(39, 40, 44, 0.94);
-    --hairline: rgba(255, 255, 255, 0.085);
-    --rim: rgba(255, 255, 255, 0.06);
-    --pill-glass: rgba(255, 255, 255, 0.085);
-    --pill-border: rgba(255, 255, 255, 0.11);
-    --text: #f3f4f6;
-    --muted: #9aa0a8;
-    --dim: #6b7280;
-    --emerald: #34d399;
-    --emerald-soft: rgba(52, 211, 153, 0.15);
-    --emerald-border: rgba(52, 211, 153, 0.34);
-    --teal: #2dd4bf;
-    --amber: #fbbf24;
-    --red: #f87171;
-    --radius-lg: 16px;
-    --radius-md: 11px;
-    --spring: cubic-bezier(0.34, 1.45, 0.64, 1);
-    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --ink: #2b2d42;
+    --bg-sky: #dff6ff;
+    --bg-cream: #fff8e7;
+    --bg-mint: #e6fff3;
+    --card: #ffffff;
+    --text: #2b2d42;
+    --muted: #64748b;
+    --sun: #ffd166;
+    --coral: #ff6b6b;
+    --mint: #06d6a0;
+    --mint-dark: #05a87d;
+    --sky: #4cc9f0;
+    --sky-dark: #2596be;
+    --purple: #a78bfa;
+    --radius-lg: 22px;
+    --radius-md: 14px;
+    --bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
   }
 
   * {
@@ -370,16 +367,34 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   body {
-    font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
-    background:
-      radial-gradient(560px 340px at 50% -8%, rgba(45, 212, 191, 0.09), transparent 62%),
-      var(--bg-base);
+    font-family: "Segoe UI Variable Display", "Segoe UI Rounded", "Segoe UI", system-ui, sans-serif;
+    background: linear-gradient(155deg, var(--bg-sky) 0%, var(--bg-cream) 52%, var(--bg-mint) 100%);
     color: var(--text);
     min-height: 100vh;
-    padding: 14px 16px 20px;
+    padding: 16px 16px 24px;
     display: flex;
     justify-content: center;
     overflow-x: hidden;
+    position: relative;
+  }
+
+  /* Floating cartoon bubbles */
+  .bubble {
+    position: fixed;
+    border-radius: 50%;
+    border: 2.5px solid var(--ink);
+    opacity: 0.22;
+    pointer-events: none;
+    z-index: 0;
+    animation: floatY 6s ease-in-out infinite;
+  }
+  .b1 { width: 70px; height: 70px; background: var(--sun); top: 18px; left: 10px; animation-delay: 0s; }
+  .b2 { width: 46px; height: 46px; background: var(--sky); bottom: 32px; right: 18px; animation-delay: 1.5s; }
+  .b3 { width: 32px; height: 32px; background: var(--coral); top: 180px; right: 14px; animation-delay: 0.8s; }
+
+  @keyframes floatY {
+    0%, 100% { transform: translateY(0) rotate(0deg); }
+    50% { transform: translateY(-14px) rotate(8deg); }
   }
 
   .shell {
@@ -387,61 +402,55 @@ HTML_PAGE = r"""<!DOCTYPE html>
     max-width: 460px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 13px;
+    position: relative;
+    z-index: 1;
   }
 
   .card {
-    background: var(--surface);
-    backdrop-filter: blur(28px) saturate(140%);
-    -webkit-backdrop-filter: blur(28px) saturate(140%);
-    border: 1px solid var(--hairline);
+    background: var(--card);
+    border: 3px solid var(--ink);
     border-radius: var(--radius-lg);
-    box-shadow:
-      0 18px 42px rgba(0, 0, 0, 0.42),
-      inset 0 1px 0 var(--rim);
+    box-shadow: 0 6px 0 var(--ink);
     position: relative;
     overflow: hidden;
     opacity: 0;
-    transform: translateY(14px) scale(0.975);
-    animation: cardSpringIn 0.56s var(--spring) forwards;
+    transform: translateY(18px) scale(0.94);
+    animation: popIn 0.55s var(--bounce) forwards;
   }
-  .card:nth-child(2) { animation-delay: 0.05s; }
-  .card:nth-child(3) { animation-delay: 0.10s; }
-  .card:nth-child(4) { animation-delay: 0.15s; }
+  .card:nth-child(2) { animation-delay: 0.06s; }
+  .card:nth-child(3) { animation-delay: 0.12s; }
+  .card:nth-child(4) { animation-delay: 0.18s; }
 
-  @keyframes cardSpringIn {
+  @keyframes popIn {
     to { opacity: 1; transform: translateY(0) scale(1); }
   }
 
-  /* Sliding liquid-glass capsule (exact feel of rewards-tray.exe) */
-  .capsule-layer {
-    position: relative;
-    padding: 4px 0;
-  }
+  /* Bouncy sliding highlight pill */
+  .capsule-layer { position: relative; padding: 6px 0; }
   .liquid-pill {
     position: absolute;
-    left: 6px;
-    right: 6px;
+    left: 8px;
+    right: 8px;
     top: 0;
     height: 44px;
-    border-radius: 10px;
-    background: linear-gradient(180deg, rgba(255,255,255,0.10), rgba(255,255,255,0.055));
-    border: 1px solid var(--pill-border);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.12), 0 4px 14px rgba(0,0,0,0.18);
+    border-radius: 14px;
+    background: #fff3bf;
+    border: 2.5px solid var(--ink);
+    box-shadow: 0 3px 0 var(--ink);
     pointer-events: none;
     opacity: 0;
     will-change: transform, height, opacity;
     z-index: 0;
   }
   .liquid-pill.danger {
-    background: linear-gradient(180deg, rgba(248,113,113,0.18), rgba(248,113,113,0.09));
-    border-color: rgba(248,113,113,0.32);
+    background: #ffd6d6;
   }
 
-  /* Header card matching rewards-tray.exe */
+  /* Hero card */
   .hero {
-    background: var(--surface-top);
-    padding: 15px 16px 13px;
+    background: linear-gradient(135deg, #fffdf4, #f0fbff);
+    padding: 15px 16px 14px;
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -454,158 +463,119 @@ HTML_PAGE = r"""<!DOCTYPE html>
     gap: 10px;
   }
 
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-width: 0;
-  }
+  .brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
 
-  .logo {
-    width: 30px;
-    height: 30px;
-    border-radius: 9px;
-    background: linear-gradient(145deg, #38bdf8, #0ea5e9 55%, #0284c7);
+  .mascot {
+    width: 44px;
+    height: 44px;
+    border-radius: 14px;
+    background: var(--sun);
+    border: 3px solid var(--ink);
+    box-shadow: 0 3px 0 var(--ink);
     display: grid;
     place-items: center;
-    box-shadow: 0 5px 14px rgba(14, 165, 233, 0.28), inset 0 1px 0 rgba(255,255,255,0.42);
     flex-shrink: 0;
-    transition: transform 0.35s var(--spring);
+    animation: bob 2.4s ease-in-out infinite;
+    font-size: 24px;
   }
-  .brand:hover .logo { transform: scale(1.08) rotate(-3deg); }
-  .logo svg { width: 17px; height: 17px; fill: #fff; }
+  @keyframes bob {
+    0%, 100% { transform: translateY(0) rotate(-3deg); }
+    50% { transform: translateY(-4px) rotate(4deg); }
+  }
 
   .brand-text { display: flex; flex-direction: column; min-width: 0; }
-
-  .title {
-    font-size: 13.5px;
-    font-weight: 600;
-    letter-spacing: -0.012em;
-    color: var(--text);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .subtitle {
-    font-size: 11px;
-    color: var(--muted);
-    display: flex;
-    align-items: center;
-    gap: 5.5px;
-    margin-top: 1px;
-  }
+  .title { font-size: 15px; font-weight: 800; color: var(--ink); letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .subtitle { font-size: 11.5px; font-weight: 600; color: var(--muted); display: flex; align-items: center; gap: 6px; margin-top: 1px; }
 
   .dot {
-    width: 6px;
-    height: 6px;
+    width: 9px;
+    height: 9px;
     border-radius: 50%;
-    background: var(--emerald);
-    box-shadow: 0 0 8px rgba(52, 211, 153, 0.65);
-    transition: all 0.3s var(--ease);
+    background: var(--mint);
+    border: 2px solid var(--ink);
   }
   .dot.running {
-    background: var(--amber);
-    box-shadow: 0 0 10px rgba(251, 191, 36, 0.85);
-    animation: pulse 1.25s ease-in-out infinite;
+    background: var(--sun);
+    animation: pulse 0.9s var(--bounce) infinite;
   }
   @keyframes pulse {
-    0%, 100% { transform: scale(1); opacity: 1; }
-    50% { transform: scale(1.38); opacity: 0.6; }
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.4); }
   }
 
   .pts-pill {
-    padding: 4px 11px;
+    padding: 5px 12px;
     border-radius: 999px;
-    background: var(--emerald-soft);
-    border: 1px solid var(--emerald-border);
-    color: #6ee7b7;
-    font-size: 12px;
-    font-weight: 600;
+    background: var(--mint);
+    border: 2.5px solid var(--ink);
+    box-shadow: 0 3px 0 var(--ink);
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 800;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
-    transition: transform 0.32s var(--spring), background 0.25s var(--ease);
+    transition: transform 0.35s var(--bounce);
   }
-  .pts-pill.pop {
-    transform: scale(1.1);
-  }
+  .pts-pill.pop { transform: scale(1.18) rotate(-4deg); }
 
-  /* Slim metrics strip matching tray */
+  /* Candy-striped progress bars */
   .metrics {
     display: grid;
     grid-template-columns: 1fr 1fr auto;
     align-items: end;
     gap: 10px;
   }
-
   .metric { display: flex; flex-direction: column; gap: 5px; }
-
-  .metric-label {
-    display: flex;
-    justify-content: space-between;
-    font-size: 10.5px;
-    color: var(--muted);
-    font-weight: 500;
-  }
-  .metric-label span:last-child {
-    color: var(--text);
-    font-variant-numeric: tabular-nums;
-  }
+  .metric-label { display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; color: var(--ink); }
 
   .bar {
-    height: 3px;
+    height: 11px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.11);
+    background: #eef2f7;
+    border: 2px solid var(--ink);
     overflow: hidden;
-    position: relative;
   }
-
   .bar-fill {
     height: 100%;
     border-radius: 999px;
-    background: linear-gradient(90deg, var(--teal), var(--emerald));
+    background: repeating-linear-gradient(-45deg, var(--mint), var(--mint) 6px, #33e7b6 6px, #33e7b6 12px);
     width: 0%;
-    transition: width 0.72s var(--spring);
-    position: relative;
-    overflow: hidden;
+    transition: width 0.7s var(--bounce);
   }
-  .bar-fill.pc { background: linear-gradient(90deg, #38bdf8, #2dd4bf); }
-  .bar-fill.shimmer::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.45), transparent);
-    animation: shimmer 1.6s linear infinite;
+  .bar-fill.pc {
+    background: repeating-linear-gradient(-45deg, var(--sky), var(--sky) 6px, #72d6f6 6px, #72d6f6 12px);
   }
-  @keyframes shimmer {
-    from { transform: translateX(-100%); }
-    to   { transform: translateX(100%); }
+  .bar-fill.shimmer {
+    background-size: 200% 100%;
+    animation: stripes 1.2s linear infinite;
+  }
+  @keyframes stripes {
+    from { background-position: 0 0; }
+    to   { background-position: 24px 0; }
   }
 
   .chip {
-    padding: 2.5px 9px;
+    padding: 3px 10px;
     border-radius: 999px;
     font-size: 10.5px;
-    font-weight: 600;
-    border: 1px solid var(--hairline);
-    background: rgba(255, 255, 255, 0.05);
-    color: var(--muted);
+    font-weight: 800;
+    border: 2px solid var(--ink);
+    background: #f1f5f9;
+    color: var(--ink);
     white-space: nowrap;
-    transition: all 0.3s var(--spring);
   }
   .chip.ok {
-    background: var(--emerald-soft);
-    border-color: var(--emerald-border);
-    color: #6ee7b7;
+    background: var(--mint);
+    box-shadow: 0 2px 0 var(--ink);
   }
 
   .section-label {
-    font-size: 10px;
-    font-weight: 600;
+    font-size: 10.5px;
+    font-weight: 800;
     text-transform: uppercase;
-    letter-spacing: 0.065em;
-    color: var(--dim);
-    padding: 10px 16px 3px;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    padding: 8px 16px 3px;
     position: relative;
     z-index: 1;
   }
@@ -625,109 +595,99 @@ HTML_PAGE = r"""<!DOCTYPE html>
     color: inherit;
     text-align: left;
     font-family: inherit;
-    transition: transform 0.16s var(--spring), opacity 0.2s var(--ease);
+    transition: transform 0.16s var(--bounce), opacity 0.2s;
   }
-  button.row:active { transform: scale(0.982); }
-  button.row:disabled { opacity: 0.38; cursor: default; transform: none; }
+  button.row:active { transform: translateY(2px) scale(0.985); }
+  button.row:disabled { opacity: 0.42; cursor: default; transform: none; }
 
-  .row-left {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-width: 0;
-  }
+  .row-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 
-  .sf-icon {
-    width: 22px;
-    height: 22px;
+  .icon-badge {
+    width: 30px;
+    height: 30px;
+    border-radius: 10px;
+    border: 2px solid var(--ink);
+    background: #f8fafc;
+    box-shadow: 0 2px 0 var(--ink);
     display: grid;
     place-items: center;
-    color: #c7ccd4;
+    font-size: 15px;
     flex-shrink: 0;
-    transition: transform 0.25s var(--spring), color 0.2s;
+    transition: transform 0.25s var(--bounce);
   }
-  .sf-icon svg {
-    width: 15px;
-    height: 15px;
-    stroke: currentColor;
-    stroke-width: 1.85;
-    fill: none;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-  button.row:hover .sf-icon { transform: scale(1.1); color: #fff; }
-  .sf-icon.accent { color: var(--emerald); }
-  .sf-icon.danger { color: var(--red); }
+  button.row:hover .icon-badge { transform: scale(1.12) rotate(-6deg); }
+  .icon-badge.mint { background: var(--mint); }
+  .icon-badge.coral { background: var(--coral); }
+  .icon-badge.sky { background: var(--sky); }
+  .icon-badge.purple { background: var(--purple); }
+  .icon-badge.sun { background: var(--sun); }
 
-  .row-title { font-size: 12.5px; font-weight: 500; color: var(--text); letter-spacing: -0.006em; }
-  .row-desc { font-size: 10.5px; color: var(--muted); margin-top: 1px; }
-  .row-meta { font-size: 11px; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
+  .row-title { font-size: 13px; font-weight: 700; color: var(--ink); }
+  .row-desc { font-size: 10.5px; font-weight: 600; color: var(--muted); margin-top: 1px; }
+  .row-meta { font-size: 11px; font-weight: 800; color: var(--ink); white-space: nowrap; flex-shrink: 0; }
 
   .divider {
-    height: 1px;
-    background: var(--hairline);
-    margin: 4px 14px;
+    height: 2px;
+    background: repeating-linear-gradient(90deg, #cbd5e1 0, #cbd5e1 6px, transparent 6px, transparent 10px);
+    margin: 4px 16px;
     position: relative;
     z-index: 1;
   }
 
-  /* Springy iOS Toggle Switch with thumb stretch */
-  .switch {
-    position: relative;
-    width: 36px;
-    height: 21px;
-    flex-shrink: 0;
-  }
+  /* Cartoon Bouncy Switch */
+  .switch { position: relative; width: 44px; height: 26px; flex-shrink: 0; }
   .switch input { opacity: 0; width: 0; height: 0; }
   .slider {
     position: absolute;
     inset: 0;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.16);
-    transition: background 0.28s var(--ease);
+    background: #e2e8f0;
+    border: 2.5px solid var(--ink);
+    transition: background 0.25s ease;
     cursor: pointer;
   }
   .slider::before {
     content: "";
     position: absolute;
-    width: 15px;
-    height: 15px;
-    left: 3px;
-    top: 3px;
-    border-radius: 999px;
+    width: 17px;
+    height: 17px;
+    left: 2.5px;
+    top: 2px;
+    border-radius: 50%;
     background: #fff;
-    box-shadow: 0 2px 6px rgba(0,0,0,0.35);
-    transition: transform 0.34s var(--spring), width 0.18s var(--ease);
+    border: 2px solid var(--ink);
+    transition: transform 0.36s var(--bounce);
   }
-  .switch:active .slider::before { width: 19px; }
-  .switch input:checked + .slider { background: var(--emerald); }
-  .switch input:checked + .slider::before { transform: translateX(15px); }
-  .switch:active input:checked + .slider::before { transform: translateX(11px); }
+  .switch input:checked + .slider { background: var(--mint); }
+  .switch input:checked + .slider::before { transform: translateX(17px); }
 
-  /* Compact spring stepper */
+  /* Comic Stepper */
   .stepper {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid var(--hairline);
+    background: #f8fafc;
+    border: 2.5px solid var(--ink);
     border-radius: 999px;
-    padding: 2px 3px;
+    padding: 2px 4px;
+    box-shadow: 0 2px 0 var(--ink);
   }
   .step-btn {
-    width: 21px;
-    height: 21px;
+    width: 22px;
+    height: 22px;
     border-radius: 50%;
-    border: none;
-    background: rgba(255,255,255,0.09);
-    color: var(--text);
-    font-size: 13px;
+    border: 2px solid var(--ink);
+    background: var(--sun);
+    color: var(--ink);
+    font-size: 14px;
+    font-weight: 800;
+    line-height: 1;
     cursor: pointer;
-    transition: background 0.16s var(--ease), transform 0.22s var(--spring);
+    transition: transform 0.2s var(--bounce);
   }
-  .step-btn:hover { background: rgba(255,255,255,0.18); transform: scale(1.06); }
-  .step-btn:active { transform: scale(0.86); }
-  .step-val { min-width: 24px; text-align: center; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .step-btn:hover { transform: scale(1.1); }
+  .step-btn:active { transform: scale(0.85); }
+  .step-val { min-width: 24px; text-align: center; font-size: 12.5px; font-weight: 800; font-variant-numeric: tabular-nums; }
 
   /* Collapsible log drawer */
   .log-toggle {
@@ -738,75 +698,66 @@ HTML_PAGE = r"""<!DOCTYPE html>
     width: 100%;
     background: transparent;
     border: none;
-    color: var(--muted);
-    font-size: 11.5px;
-    font-weight: 500;
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 700;
     cursor: pointer;
     font-family: inherit;
-    transition: color 0.18s var(--ease), background 0.18s var(--ease);
   }
-  .log-toggle:hover { color: var(--text); background: rgba(255,255,255,0.04); }
-  .chev { transition: transform 0.34s var(--spring); font-size: 11px; }
+  .chev { transition: transform 0.35s var(--bounce); font-size: 13px; }
   .chev.open { transform: rotate(180deg); }
 
-  .log-wrap {
-    max-height: 0;
-    overflow: hidden;
-    transition: max-height 0.42s var(--ease);
-  }
+  .log-wrap { max-height: 0; overflow: hidden; transition: max-height 0.4s ease; }
   .log-wrap.open { max-height: 195px; }
 
   .log-box {
     margin: 0 12px 12px;
     padding: 9px 11px;
-    background: rgba(10, 11, 14, 0.72);
-    border: 1px solid var(--hairline);
+    background: #1e293b;
+    border: 2.5px solid var(--ink);
     border-radius: var(--radius-md);
     font-family: "Cascadia Code", "Consolas", monospace;
     font-size: 10px;
     line-height: 1.5;
-    color: #c5ccd6;
-    height: 170px;
+    color: #e2e8f0;
+    height: 165px;
     overflow-y: auto;
     user-select: text;
   }
-  .log-box::-webkit-scrollbar { width: 5px; }
-  .log-box::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.16); border-radius: 99px; }
 
   .toast {
     position: fixed;
     bottom: 16px;
     left: 50%;
-    transform: translateX(-50%) translateY(24px) scale(0.92);
+    transform: translateX(-50%) translateY(28px) scale(0.85);
     opacity: 0;
     pointer-events: none;
-    background: rgba(34, 35, 39, 0.96);
-    backdrop-filter: blur(22px);
-    border: 1px solid rgba(255,255,255,0.12);
-    color: var(--text);
-    padding: 8px 16px;
+    background: var(--sun);
+    border: 2.5px solid var(--ink);
+    box-shadow: 0 4px 0 var(--ink);
+    color: var(--ink);
+    padding: 8px 18px;
     border-radius: 999px;
-    font-size: 11.5px;
-    font-weight: 500;
-    box-shadow: 0 14px 36px rgba(0,0,0,0.48);
-    transition: transform 0.36s var(--spring), opacity 0.24s var(--ease);
+    font-size: 12px;
+    font-weight: 800;
+    transition: transform 0.38s var(--bounce), opacity 0.22s ease;
     white-space: nowrap;
+    z-index: 10;
   }
-  .toast.show {
-    opacity: 1;
-    transform: translateX(-50%) translateY(0) scale(1);
-  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
 </style>
 </head>
 <body>
+  <div class="bubble b1"></div>
+  <div class="bubble b2"></div>
+  <div class="bubble b3"></div>
+
   <div class="shell">
-    <!-- Hero Status Card (identical language to rewards-tray.exe) -->
+    <!-- Hero Card -->
     <div class="card hero">
       <div class="hero-top">
         <div class="brand">
-          <div class="logo" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M5 3.5l4.2 1.5v10.2l6.1-3.4-2.8-1.3 1.7-3.6 5.3 2.6v4.3L9.4 20.5 5 18.2V3.5z"/></svg>
-          </div>
+          <div class="mascot" aria-hidden="true">🪙</div>
           <div class="brand-text">
             <div class="title">Công cụ kiếm tiền tiêu vặt</div>
             <div class="subtitle">
@@ -820,36 +771,36 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       <div class="metrics">
         <div class="metric">
-          <div class="metric-label"><span>PC</span><span id="pcLabel">0/90</span></div>
+          <div class="metric-label"><span>💻 PC</span><span id="pcLabel">0/90</span></div>
           <div class="bar"><div id="pcBar" class="bar-fill pc"></div></div>
         </div>
         <div class="metric">
-          <div class="metric-label"><span>Mobile</span><span id="mobLabel">0/60</span></div>
+          <div class="metric-label"><span>📱 Mobile</span><span id="mobLabel">0/60</span></div>
           <div class="bar"><div id="mobBar" class="bar-fill"></div></div>
         </div>
         <span id="appChip" class="chip">App …</span>
       </div>
     </div>
 
-    <!-- Main Actions Card with sliding liquid-glass capsule -->
-    <div class="card capsule-layer" data-capsule="actions">
+    <!-- Actions Card -->
+    <div class="card capsule-layer">
       <div class="liquid-pill"></div>
-      <div class="section-label">Điều khiển nhanh</div>
+      <div class="section-label">🎮 Điều khiển nhanh</div>
 
       <button id="btnStart" class="row" data-pill="1">
         <div class="row-left">
-          <span class="sf-icon accent"><svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg></span>
+          <span class="icon-badge mint">🚀</span>
           <div>
             <div class="row-title">Bắt đầu kiếm điểm ngay</div>
             <div class="row-desc">Tự chạy lặp tới khi đạt MAX PC & Mobile</div>
           </div>
         </div>
-        <span class="row-meta">Tự động ›</span>
+        <span class="row-meta">Chạy ›</span>
       </button>
 
       <button id="btnStop" class="row" data-pill="1" data-danger="1" disabled>
         <div class="row-left">
-          <span class="sf-icon danger"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></span>
+          <span class="icon-badge coral">🛑</span>
           <div>
             <div class="row-title">Dừng lượt đang chạy</div>
             <div class="row-desc">Ngắt an toàn tiến trình hiện tại</div>
@@ -862,7 +813,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       <button id="btnLogin" class="row" data-pill="1">
         <div class="row-left">
-          <span class="sf-icon"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9m-3 3l3 3m-5-1l2 2"/></svg></span>
+          <span class="icon-badge sky">🔑</span>
           <div>
             <div class="row-title">Đăng nhập tài khoản Microsoft</div>
             <div class="row-desc" id="loginDesc">Chỉ cần đăng nhập 1 lần đầu tiên</div>
@@ -873,20 +824,20 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       <button id="btnTray" class="row" data-pill="1">
         <div class="row-left">
-          <span class="sf-icon"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 4v16"/></svg></span>
+          <span class="icon-badge purple">🧩</span>
           <div>
             <div class="row-title">Icon khay hệ thống</div>
-            <div class="row-desc">Bảng nổi kính mờ ở góc phải Taskbar</div>
+            <div class="row-desc">Hiện bảng nổi nhỏ ở góc phải Taskbar</div>
           </div>
         </div>
         <span class="row-meta" id="trayMeta">Bật ›</span>
       </button>
     </div>
 
-    <!-- Settings Card with sliding liquid-glass capsule -->
-    <div class="card capsule-layer" data-capsule="settings">
+    <!-- Settings Card -->
+    <div class="card capsule-layer">
       <div class="liquid-pill"></div>
-      <div class="section-label">Tùy chọn</div>
+      <div class="section-label">⚙️ Tùy chọn</div>
 
       <div class="row" data-pill="1">
         <div class="row-left"><div>
@@ -954,7 +905,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       <button id="btnClean" class="row" data-pill="1">
         <div class="row-left">
-          <span class="sf-icon"><svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2m-9 0l1 14h8l1-14"/></svg></span>
+          <span class="icon-badge sun">🧹</span>
           <div>
             <div class="row-title">Dọn rác & nhẹ máy</div>
             <div class="row-desc">Xóa cache tạm & log cũ (&gt; 60 ngày)</div>
@@ -964,10 +915,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </button>
     </div>
 
-    <!-- Collapsible Activity Log -->
+    <!-- Log Card -->
     <div class="card">
       <button id="logToggle" class="log-toggle">
-        <span>Nhật ký hoạt động</span>
+        <span>📜 Nhật ký hoạt động</span>
         <span id="logChev" class="chev">▾</span>
       </button>
       <div id="logWrap" class="log-wrap">
@@ -979,21 +930,15 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div id="toast" class="toast"></div>
 
 <script>
-  // Damped spring physics for sliding liquid-glass hover capsule
+  // Damped spring physics for bouncy sliding cartoon pill
   function attachLiquidCapsule(container) {
     const pill = container.querySelector('.liquid-pill');
     const items = container.querySelectorAll('[data-pill="1"]');
     if (!pill || !items.length) return;
 
-    const st = {
-      y: 0, vy: 0, ty: 0,
-      h: 40, vh: 0, th: 40,
-      a: 0, va: 0, ta: 0,
-      init: false, raf: 0, last: 0
-    };
-
-    const stiffness = 360;
-    const damping = 28;
+    const st = { y: 0, vy: 0, ty: 0, h: 42, vh: 0, th: 42, a: 0, va: 0, ta: 0, init: false, raf: 0, last: 0 };
+    const stiffness = 400;
+    const damping = 24;
 
     function tick(now) {
       if (!st.last) st.last = now;
@@ -1002,7 +947,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       const ay = (st.ty - st.y) * stiffness - st.vy * damping;
       const ah = (st.th - st.h) * stiffness - st.vh * damping;
-      const aa = (st.ta - st.a) * 260 - st.va * 26;
+      const aa = (st.ta - st.a) * 280 - st.va * 24;
 
       st.vy += ay * dt; st.y += st.vy * dt;
       st.vh += ah * dt; st.h += st.vh * dt;
@@ -1017,21 +962,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
         Math.abs(st.th - st.h) > 0.2 || Math.abs(st.vh) > 0.2 ||
         Math.abs(st.ta - st.a) > 0.01 || Math.abs(st.va) > 0.01;
 
-      if (moving) {
-        st.raf = requestAnimationFrame(tick);
-      } else {
-        st.raf = 0;
-        st.last = 0;
-        if (st.ta === 0) st.init = false;
-      }
+      if (moving) { st.raf = requestAnimationFrame(tick); }
+      else { st.raf = 0; st.last = 0; if (st.ta === 0) st.init = false; }
     }
 
-    function kick() {
-      if (!st.raf) {
-        st.last = 0;
-        st.raf = requestAnimationFrame(tick);
-      }
-    }
+    function kick() { if (!st.raf) { st.last = 0; st.raf = requestAnimationFrame(tick); } }
 
     items.forEach((el) => {
       el.addEventListener('pointerenter', () => {
@@ -1042,25 +977,17 @@ HTML_PAGE = r"""<!DOCTYPE html>
         st.th = r.height;
         st.ta = 1;
         pill.classList.toggle('danger', el.dataset.danger === '1');
-        if (!st.init) {
-          st.y = st.ty; st.h = st.th; st.vy = 0; st.vh = 0; st.init = true;
-        }
+        if (!st.init) { st.y = st.ty; st.h = st.th; st.vy = 0; st.vh = 0; st.init = true; }
         kick();
       });
     });
 
-    container.addEventListener('pointerleave', () => {
-      st.ta = 0;
-      kick();
-    });
+    container.addEventListener('pointerleave', () => { st.ta = 0; kick(); });
   }
 
   document.querySelectorAll('.capsule-layer').forEach(attachLiquidCapsule);
 
-  let cooldown = 3;
-  let lastPts = -1;
-  let toastTimer = null;
-  let lastLogCount = 0;
+  let cooldown = 3, lastPts = -1, toastTimer = null, lastLogCount = 0;
   const $ = (id) => document.getElementById(id);
 
   function showToast(msg) {
@@ -1072,29 +999,21 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   async function post(url, body = {}) {
-    const r = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     return r.json();
   }
 
   function render(data) {
     const st = data.status || {};
     const pts = Number(st.points || 0);
-    const pcCur = Number(st.pc_cur || 0);
-    const pcMax = Math.max(1, Number(st.pc_max || 90));
-    const mobCur = Number(st.mobile_cur || 0);
-    const mobMax = Math.max(1, Number(st.mobile_max || 60));
+    const pcCur = Number(st.pc_cur || 0), pcMax = Math.max(1, Number(st.pc_max || 90));
+    const mobCur = Number(st.mobile_cur || 0), mobMax = Math.max(1, Number(st.mobile_max || 60));
 
     const pill = $('pointsPill');
     pill.textContent = pts.toLocaleString('en-US') + ' pts';
     if (lastPts !== -1 && pts !== lastPts) {
-      pill.classList.remove('pop');
-      void pill.offsetWidth;
-      pill.classList.add('pop');
-      setTimeout(() => pill.classList.remove('pop'), 320);
+      pill.classList.remove('pop'); void pill.offsetWidth; pill.classList.add('pop');
+      setTimeout(() => pill.classList.remove('pop'), 360);
     }
     lastPts = pts;
 
@@ -1106,32 +1025,21 @@ HTML_PAGE = r"""<!DOCTYPE html>
     $('mobBar').classList.toggle('shimmer', !!data.running);
 
     const appChip = $('appChip');
-    if (st.rewards_app_done) {
-      appChip.textContent = 'App ✓';
-      appChip.classList.add('ok');
-    } else {
-      appChip.textContent = 'App chờ';
-      appChip.classList.remove('ok');
-    }
+    if (st.rewards_app_done) { appChip.textContent = 'App ✓'; appChip.classList.add('ok'); }
+    else { appChip.textContent = 'App chờ'; appChip.classList.remove('ok'); }
 
-    const dot = $('statusDot');
-    const statusText = $('statusText');
+    const dot = $('statusDot'), statusText = $('statusText');
     if (data.running) {
-      dot.classList.add('running');
-      statusText.textContent = 'Đang chạy kiếm điểm…';
-      $('btnStart').disabled = true;
-      $('btnStop').disabled = false;
-      $('stopMeta').textContent = 'Dừng ›';
+      dot.classList.add('running'); statusText.textContent = 'Đang cày điểm…';
+      $('btnStart').disabled = true; $('btnStop').disabled = false; $('stopMeta').textContent = 'Dừng ›';
     } else {
       dot.classList.remove('running');
-      statusText.textContent = (pcCur >= pcMax && mobCur >= mobMax) ? 'Đã đạt MAX hôm nay ✓' : 'Sẵn sàng';
-      $('btnStart').disabled = false;
-      $('btnStop').disabled = true;
-      $('stopMeta').textContent = 'Đang nghỉ';
+      statusText.textContent = (pcCur >= pcMax && mobCur >= mobMax) ? 'MAX điểm hôm nay! 🎉' : 'Sẵn sàng';
+      $('btnStart').disabled = false; $('btnStop').disabled = true; $('stopMeta').textContent = 'Đang nghỉ';
     }
 
     $('trayMeta').textContent = data.tray_running ? 'Đang bật' : 'Bật ›';
-    $('loginDesc').textContent = data.has_profile ? 'Đã có hồ sơ đăng nhập sẵn' : 'Chưa đăng nhập — hãy bấm để đăng nhập';
+    $('loginDesc').textContent = data.has_profile ? 'Đã có hồ sơ đăng nhập sẵn' : 'Chưa đăng nhập — bấm để đăng nhập';
 
     const cfg = data.config || {};
     $('swPc').checked = !!cfg.enable_pc_search;
@@ -1154,10 +1062,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   async function refresh() {
-    try {
-      const r = await fetch('/api/status', { cache: 'no-store' });
-      render(await r.json());
-    } catch {}
+    try { render(await (await fetch('/api/status', { cache: 'no-store' })).json()); } catch {}
   }
 
   async function saveConfig() {
@@ -1169,64 +1074,19 @@ HTML_PAGE = r"""<!DOCTYPE html>
       show_browser: $('swShow').checked,
       cooldown_minutes: cooldown,
     });
-    showToast('Đã lưu tùy chọn');
+    showToast('Đã lưu tùy chọn ✨');
   }
 
-  ['swPc', 'swMob', 'swApp', 'swEdge', 'swShow'].forEach((id) => {
-    $(id).addEventListener('change', saveConfig);
-  });
-
-  $('swAuto').addEventListener('change', async (e) => {
-    const res = await post('/api/autostart', { enable: e.target.checked });
-    showToast(res.message || 'Đã cập nhật');
-    refresh();
-  });
-
-  $('cdMinus').addEventListener('click', () => {
-    cooldown = Math.max(1, cooldown - 1);
-    $('cdVal').textContent = String(cooldown);
-    saveConfig();
-  });
-  $('cdPlus').addEventListener('click', () => {
-    cooldown = Math.min(30, cooldown + 1);
-    $('cdVal').textContent = String(cooldown);
-    saveConfig();
-  });
-
-  $('btnStart').addEventListener('click', async () => {
-    const res = await post('/api/start', { cooldown_minutes: cooldown, show_browser: $('swShow').checked });
-    showToast(res.message || 'Đã bắt đầu');
-    refresh();
-  });
-
-  $('btnStop').addEventListener('click', async () => {
-    const res = await post('/api/stop');
-    showToast(res.message || 'Đã dừng');
-    refresh();
-  });
-
-  $('btnLogin').addEventListener('click', async () => {
-    const res = await post('/api/login');
-    showToast(res.message || 'Đang mở đăng nhập');
-  });
-
-  $('btnTray').addEventListener('click', async () => {
-    const res = await post('/api/tray');
-    showToast(res.message || 'Đã bật khay hệ thống');
-    refresh();
-  });
-
-  $('btnClean').addEventListener('click', async () => {
-    showToast('Đang dọn rác…');
-    const res = await post('/api/cleanup');
-    showToast(res.message || 'Dọn dẹp xong');
-    refresh();
-  });
-
-  $('logToggle').addEventListener('click', () => {
-    $('logWrap').classList.toggle('open');
-    $('logChev').classList.toggle('open');
-  });
+  ['swPc', 'swMob', 'swApp', 'swEdge', 'swShow'].forEach((id) => $(id).addEventListener('change', saveConfig));
+  $('swAuto').addEventListener('change', async (e) => { showToast((await post('/api/autostart', { enable: e.target.checked })).message || 'Đã cập nhật'); refresh(); });
+  $('cdMinus').addEventListener('click', () => { cooldown = Math.max(1, cooldown - 1); $('cdVal').textContent = String(cooldown); saveConfig(); });
+  $('cdPlus').addEventListener('click', () => { cooldown = Math.min(30, cooldown + 1); $('cdVal').textContent = String(cooldown); saveConfig(); });
+  $('btnStart').addEventListener('click', async () => { showToast((await post('/api/start', { cooldown_minutes: cooldown, show_browser: $('swShow').checked })).message || 'Bắt đầu!'); refresh(); });
+  $('btnStop').addEventListener('click', async () => { showToast((await post('/api/stop')).message || 'Đã dừng'); refresh(); });
+  $('btnLogin').addEventListener('click', async () => { showToast((await post('/api/login')).message || 'Đang mở đăng nhập'); });
+  $('btnTray').addEventListener('click', async () => { showToast((await post('/api/tray')).message || 'Đã bật khay hệ thống'); refresh(); });
+  $('btnClean').addEventListener('click', async () => { showToast('Đang dọn rác…'); showToast((await post('/api/cleanup')).message || 'Dọn xong!'); refresh(); });
+  $('logToggle').addEventListener('click', () => { $('logWrap').classList.toggle('open'); $('logChev').classList.toggle('open'); });
 
   refresh();
   setInterval(refresh, 2500);
