@@ -37,6 +37,9 @@ TASK_NAME = "CongCuKiemTienTieuVat"
 RUN_UNTIL_MAX_PS1 = ROOT_DIR / "run_until_max.ps1"
 SETUP_LOGIN_PY = ROOT_DIR / "setup_login.py"
 TRAY_EXE = ROOT_DIR / "rewards-tray.exe"
+APP_ICON_PNG = ROOT_DIR / "app_icon.png"
+APP_ICON_ICO = ROOT_DIR / "app_icon.ico"
+UI_PROFILE_DIR = DATA_DIR / "ui_profile"
 
 
 def _no_window_flags() -> int:
@@ -335,7 +338,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <html lang="vi">
 <head>
 <meta charset="UTF-8" />
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
+<meta name="theme-color" content="#e6f4ff" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<link rel="icon" type="image/png" href="/app_icon.png" />
+<link rel="shortcut icon" href="/favicon.ico" />
+<link rel="manifest" href="/manifest.webmanifest" />
 <title>Công cụ kiếm tiền tiêu vặt</title>
 <style>
   :root {
@@ -413,14 +421,18 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   .card {
-    background: var(--card);
-    border: 3px solid var(--ink);
-    border-radius: var(--radius-lg);
-    box-shadow: 0 6px 0 var(--ink);
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(24px) saturate(150%);
+    -webkit-backdrop-filter: blur(24px) saturate(150%);
+    border: 2px solid #cbd5e1;
+    border-radius: 24px;
+    box-shadow:
+      0 10px 28px rgba(30, 41, 59, 0.08),
+      0 3px 0 rgba(43, 45, 66, 0.14);
     position: relative;
     overflow: hidden;
     opacity: 0;
-    transform: translateY(18px) scale(0.94);
+    transform: translateY(18px) scale(0.95);
     animation: popIn 0.55s var(--bounce) forwards;
   }
   .card:nth-child(2) { animation-delay: 0.06s; }
@@ -471,18 +483,17 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
 
   .mascot {
-    width: 44px;
-    height: 44px;
-    border-radius: 14px;
-    background: var(--sun);
-    border: 3px solid var(--ink);
-    box-shadow: 0 3px 0 var(--ink);
+    width: 46px;
+    height: 46px;
+    border-radius: 15px;
+    background: transparent;
     display: grid;
     place-items: center;
     flex-shrink: 0;
-    animation: bob 2.4s ease-in-out infinite;
-    font-size: 24px;
+    animation: bob 2.6s ease-in-out infinite;
+    overflow: hidden;
   }
+  .mascot img { width: 100%; height: 100%; object-fit: contain; display: block; }
   @keyframes bob {
     0%, 100% { transform: translateY(0) rotate(-3deg); }
     50% { transform: translateY(-4px) rotate(4deg); }
@@ -762,7 +773,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="card hero">
       <div class="hero-top">
         <div class="brand">
-          <div class="mascot" aria-hidden="true">🪙</div>
+          <div class="mascot" aria-hidden="true"><img src="/app_icon.png" alt="coin" /></div>
           <div class="brand-text">
             <div class="title">Công cụ kiếm tiền tiêu vặt</div>
             <div class="subtitle">
@@ -935,19 +946,26 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div id="toast" class="toast"></div>
 
 <script>
-  // Block F12, DevTools shortcuts, View Source, Save, and right-click context menu
-  document.addEventListener('contextmenu', (e) => e.preventDefault());
-  document.addEventListener('dragstart', (e) => e.preventDefault());
-  document.addEventListener('keydown', (e) => {
+  // Strict capture-phase blocker on window: F12, DevTools, View Source, Save, Print, Right-click menu
+  const blockEvent = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+    return false;
+  };
+  window.addEventListener('contextmenu', blockEvent, true);
+  document.addEventListener('contextmenu', blockEvent, true);
+  window.addEventListener('dragstart', blockEvent, true);
+  window.addEventListener('keydown', (e) => {
     const k = (e.key || '').toLowerCase();
+    const code = e.keyCode || e.which || 0;
     if (
-      e.key === 'F12' ||
-      (e.ctrlKey && e.shiftKey && (k === 'i' || k === 'j' || k === 'c' || k === 'k')) ||
-      (e.ctrlKey && (k === 'u' || k === 's' || k === 'p'))
+      e.key === 'F12' || code === 123 ||
+      (e.ctrlKey && e.shiftKey && (k === 'i' || k === 'j' || k === 'c' || k === 'k' || code === 73 || code === 74 || code === 67)) ||
+      (e.ctrlKey && (k === 'u' || k === 's' || k === 'p' || code === 85 || code === 83 || code === 80)) ||
+      (e.metaKey && e.altKey && (k === 'i' || k === 'j' || k === 'c'))
     ) {
-      e.preventDefault();
-      e.stopPropagation();
-      return false;
+      return blockEvent(e);
     }
   }, true);
 
@@ -1148,9 +1166,40 @@ class Handler(BaseHTTPRequestHandler):
             body = HTML_PAGE.encode("utf-8")
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+        if path == "/app_icon.png" and APP_ICON_PNG.exists():
+            body = APP_ICON_PNG.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/favicon.ico" and APP_ICON_ICO.exists():
+            body = APP_ICON_ICO.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "image/x-icon")
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/manifest.webmanifest":
+            manifest = {
+                "name": "Công cụ kiếm tiền tiêu vặt",
+                "short_name": "Tiền Tiêu Vặt",
+                "start_url": "/",
+                "display": "standalone",
+                "background_color": "#e6f4ff",
+                "theme_color": "#e6f4ff",
+                "icons": [{"src": "/app_icon.png", "sizes": "256x256", "type": "image/png"}],
+            }
+            self._send_json(manifest)
             return
         if path == "/api/status":
             STATE.last_heartbeat = time.time()
@@ -1253,14 +1302,18 @@ def main() -> None:
 
     edge = _find_edge_exe()
     if edge:
+        UI_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
         subprocess.Popen(
             [
                 edge,
                 f"--app={url}",
-                "--window-size=530,780",
-                "--disable-features=msEdgeSidebarV2",
+                f"--user-data-dir={UI_PROFILE_DIR}",
+                "--window-size=500,820",
+                "--disable-features=msEdgeSidebarV2,Translate",
                 "--disable-extensions",
+                "--no-first-run",
                 "--no-default-browser-check",
+                "--disable-dev-tools",
             ],
             cwd=str(ROOT_DIR),
         )

@@ -388,15 +388,15 @@ func (s *bgraSurface) drawGlassPill(rc RectI, radius float64, cursorX float64, a
 		radius = maxR
 	}
 
-	// Cartoon Material 3 hover pill: sunshine yellow (#FFF3BF) -> soft coral (#FFD6D6) on danger
-	baseR := lerpF(0xFF, 0xFF, dangerMix)
-	baseG := lerpF(0xF3, 0xD6, dangerMix)
-	baseB := lerpF(0xBF, 0xD6, dangerMix)
+	// Material 3 Expressive butter-yellow hover pill (#FEF08A) -> soft rose (#FFE4E6) on danger
+	baseR := lerpF(0xFE, 0xFF, dangerMix)
+	baseG := lerpF(0xF0, 0xE4, dangerMix)
+	baseB := lerpF(0x8A, 0xE6, dangerMix)
 
-	topFillA := lerpF(0.95, 0.96, dangerMix)
-	botFillA := lerpF(0.88, 0.90, dangerMix)
-	topBorderA := lerpF(0.85, 0.90, dangerMix)
-	botBorderA := lerpF(0.70, 0.78, dangerMix)
+	topFillA := lerpF(0.65, 0.85, dangerMix)
+	botFillA := lerpF(0.48, 0.72, dangerMix)
+	topBorderA := lerpF(0.55, 0.75, dangerMix)
+	botBorderA := lerpF(0.35, 0.55, dangerMix)
 	glowR := math.Max(68.0, float64(rc.Right-rc.Left)*0.30)
 
 	hSpan := float64(rc.Bottom - rc.Top)
