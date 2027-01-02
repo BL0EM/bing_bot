@@ -37,6 +37,6 @@ popd
 
 echo.
 echo [3/3] Hoan tat! Dang mo giao dien Cong cu kiem tien tieu vat...
-echo       (Lan dau hay bam nut "Dang nhap tai khoan" tren giao dien)
-call "%~dp0Mo_Cong_Cu.bat"
+echo       (Lan dau hay bam nut "Dang nhap tai khoan Microsoft" tren giao dien)
+call "%~dp0run_tool.bat"
 exit /b 0

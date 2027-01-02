@@ -36,12 +36,14 @@
 
 ### 5. Hướng dẫn sử dụng cực dễ (cho người không rành máy tính)
 1. **Cài đặt lần đầu (1 cú nhấp đúp)**: mở file **`setup_all.bat`** — tự cài Python `.venv`, tự build `browser-worker`, rồi tự mở giao diện chính.
-2. **Mở giao diện trực quan hằng ngày**: nhấp đúp **`Mo_Cong_Cu.bat`** (không hiện cửa sổ dòng lệnh đen).
-   - Bấm **🔑 Đăng nhập tài khoản** (chỉ làm 1 lần đầu; tự lưu thẳng vào `profiles/default/`).
-   - Bấm **▶ Bắt đầu kiếm điểm ngay** — tự chạy đến khi **MAX `90/90` PC & `60/60` Mobile** rồi hiện thông báo hoàn thành + ghi tóm tắt `data/daily_summary.txt`.
-   - Bấm **⏰ Tự chạy khi mở máy (sau 5 phút)** để bật/tắt lịch chạy tự động bằng 1 click.
-   - Bấm **🧹 Dọn rác & nhẹ máy** để xóa cache tạm & log cũ (> 60 ngày) mà vẫn giữ nguyên đăng nhập.
-   - Tự phát hiện khi phiên đăng nhập Microsoft hết hạn và hiện thông báo nhắc đăng nhập lại.
+2. **Mở công cụ hằng ngày**: nhấp đúp **`run_tool.bat`** (hoặc `Mo_Cong_Cu.bat`) — tự bật **cả hai** cùng lúc:
+   - **Icon khay hệ thống `rewards-tray.exe`** (giao diện kính mờ ở góc phải Taskbar).
+   - **Bảng điều khiển Fluent/Apple dark glass** (`app_web_server.py`, chạy mượt trong cửa sổ Edge gọn nhẹ):
+     - Bấm **Đăng nhập tài khoản Microsoft** (chỉ 1 lần đầu; tự lưu vào `profiles/default/`).
+     - Bấm **Bắt đầu kiếm điểm ngay** — tự chạy đến khi **MAX `90/90` PC & `60/60` Mobile** rồi hiện thông báo hoàn thành + ghi tóm tắt `data/daily_summary.txt`.
+     - Công tắc mượt kiểu iOS cho PC, Mobile, App Rewards, Duyệt Edge 30 phút, Tự chạy sau khi mở máy 5 phút, Hiện trình duyệt khi chạy, và chỉnh phút nghỉ Cooldown.
+     - Bấm **Dọn rác & nhẹ máy** để xóa cache tạm & log cũ (> 60 ngày) mà giữ nguyên đăng nhập.
+     - Ngăn **Nhật ký hoạt động** gọn gàng (bấm để mở rộng/thu gọn).
 
 *(Hoặc dùng dòng lệnh nhanh qua `run_polyglot.bat`, `run_polyglot.bat --debug`, `run_polyglot.bat --once`.)*
 
