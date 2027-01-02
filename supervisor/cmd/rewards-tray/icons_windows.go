@@ -3,14 +3,24 @@
 package main
 
 import (
+	"fmt"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
+const (
+	smCxSmIcon     = 49
+	icoResourceVer = 0x00030000
+)
+
 var (
-	modUser32Icon   = windows.NewLazySystemDLL("user32.dll")
-	procDestroyIcon = modUser32Icon.NewProc("DestroyIcon")
+	modUser32Icon                = windows.NewLazySystemDLL("user32.dll")
+	procDestroyIcon              = modUser32Icon.NewProc("DestroyIcon")
+	procCreateIconFromResourceEx = modUser32Icon.NewProc("CreateIconFromResourceEx")
+	procGetSystemMetricsForDpi   = modUser32Icon.NewProc("GetSystemMetricsForDpi")
+	procGetSystemMetrics         = modUser32Icon.NewProc("GetSystemMetrics")
+	procFindWindowW              = modUser32Icon.NewProc("FindWindowW")
 )
 
 type trayIcons struct {
@@ -32,90 +42,100 @@ func (ti *trayIcons) Destroy() {
 	}
 }
 
-type iconGlyph int
+func (ti *trayIcons) ResolveByState(state string) windows.Handle {
+	if ti == nil {
+		return 0
+	}
+	switch state {
+	case "running":
+		return ti.running
+	case "paused":
+		return ti.paused
+	case "done":
+		return ti.done
+	case "pending":
+		return ti.pending
+	default:
+		return 0
+	}
+}
 
-const (
-	glyphCheck iconGlyph = iota
-	glyphStar
-	glyphRun
-	glyphPause
-)
+func getTrayIconTargetPx() (targetPx int, taskbarDPI uint32) {
+	tbClass, _ := windows.UTF16PtrFromString("Shell_TrayWnd")
+	tbHwnd, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(tbClass)), 0)
+	if tbHwnd != 0 {
+		taskbarDPI = getDpiForWindow(windows.Handle(tbHwnd))
+	} else {
+		taskbarDPI = getDpiForPoint(0, 0)
+	}
+	if taskbarDPI < 72 || taskbarDPI > 480 {
+		taskbarDPI = 96
+	}
 
-// createBadgeIcon creates a high-contrast 32x32 antialiased rounded-badge HICON via GDI+.
-func createBadgeIcon(bgARGB, rimARGB, glyphARGB uint32, glyph iconGlyph) windows.Handle {
-	const size = 32
-	var bmp uintptr
-	st, _, _ := procGdipCreateBitmapFromScan0.Call(
-		size, size, 0,
-		gpPixelFormat32bppARGB,
-		0,
-		uintptr(unsafe.Pointer(&bmp)),
+	var px uintptr
+	if procGetSystemMetricsForDpi.Find() == nil {
+		px, _, _ = procGetSystemMetricsForDpi.Call(smCxSmIcon, uintptr(taskbarDPI))
+	}
+	if int(px) <= 0 {
+		px, _, _ = procGetSystemMetrics.Call(smCxSmIcon)
+	}
+	targetPx = int(px)
+	if targetPx < 16 {
+		targetPx = 16
+	}
+	if targetPx > 64 {
+		targetPx = 64
+	}
+	return targetPx, taskbarDPI
+}
+
+func createIconFromEmbeddedICO(name string, raw []byte, targetPx int) (windows.Handle, icoFrame, error) {
+	frames, err := parseICOFrames(raw)
+	if err != nil {
+		return 0, icoFrame{}, fmt.Errorf("%s: %w", name, err)
+	}
+	frame, err := selectBestICOFrame(frames, targetPx)
+	if err != nil {
+		return 0, icoFrame{}, fmt.Errorf("%s: %w", name, err)
+	}
+	payload := raw[frame.Offset : frame.Offset+frame.Size]
+	if len(payload) == 0 {
+		return 0, frame, fmt.Errorf("%s: empty frame payload", name)
+	}
+
+	hIcon, _, callErr := procCreateIconFromResourceEx.Call(
+		uintptr(unsafe.Pointer(&payload[0])),
+		uintptr(len(payload)),
+		1, // fIcon = TRUE
+		icoResourceVer,
+		uintptr(targetPx),
+		uintptr(targetPx),
+		0, // LR_DEFAULTCOLOR
 	)
-	if st != 0 || bmp == 0 {
-		logTrayf("GdipCreateBitmapFromScan0 failed: status=%d", st)
+	if hIcon == 0 {
+		return 0, frame, fmt.Errorf("%s: CreateIconFromResourceEx failed: %v", name, callErr)
+	}
+	return windows.Handle(hIcon), frame, nil
+}
+
+func loadOneTrayIcon(name string, raw []byte, targetPx int) windows.Handle {
+	h, frame, err := createIconFromEmbeddedICO(name, raw, targetPx)
+	if err != nil {
+		logTrayf("ERROR loading embedded ICO %s: %v", name, err)
 		return 0
 	}
-	defer procGdipDisposeImage.Call(bmp)
-
-	var g uintptr
-	st, _, _ = procGdipGetImageGraphicsCtx.Call(bmp, uintptr(unsafe.Pointer(&g)))
-	if st != 0 || g == 0 {
-		logTrayf("GdipGetImageGraphicsContext failed: status=%d", st)
-		return 0
-	}
-	defer procGdipDeleteGraphics.Call(g)
-
-	_, _, _ = procGdipSetSmoothingMode.Call(g, gpSmoothingAntiAlias)
-	_, _, _ = procGdipSetPixelOffsetMode.Call(g, gpPixelOffsetHalf)
-	_, _, _ = procGdipGraphicsClear.Call(g, 0x00000000)
-
-	// High-contrast Windows 11 rounded square badge (28x28 centered, radius 8)
-	gpDrawRoundedRectBorder(g, bgARGB, rimARGB, 2, 2, 28, 28, 8)
-
-	switch glyph {
-	case glyphCheck:
-		drawCheckmarkVector(g, glyphARGB, 7, 7, 18, 3.4)
-	case glyphStar:
-		// Bold 4-point diamond/star silhouette (high contrast on dark overflow)
-		pts := []gpPointI{
-			{X: 16, Y: 6},
-			{X: 19, Y: 13},
-			{X: 26, Y: 16},
-			{X: 19, Y: 19},
-			{X: 16, Y: 26},
-			{X: 13, Y: 19},
-			{X: 6, Y: 16},
-			{X: 13, Y: 13},
-		}
-		gpFillPolygon(g, glyphARGB, pts)
-	case glyphRun:
-		// Bold play triangle
-		pts := []gpPointI{
-			{X: 12, Y: 8},
-			{X: 24, Y: 16},
-			{X: 12, Y: 24},
-		}
-		gpFillPolygon(g, glyphARGB, pts)
-	case glyphPause:
-		// Dual rounded pause bars
-		gpFillRoundedRect(g, glyphARGB, 10, 9, 4, 14, 2)
-		gpFillRoundedRect(g, glyphARGB, 18, 9, 4, 14, 2)
-	}
-
-	var hIcon uintptr
-	st, _, _ = procGdipCreateHICONFromBitmap.Call(bmp, uintptr(unsafe.Pointer(&hIcon)))
-	if st != 0 || hIcon == 0 {
-		logTrayf("GdipCreateHICONFromBitmap failed: status=%d", st)
-		return 0
-	}
-	return windows.Handle(hIcon)
+	logTrayf("Loaded embedded ICO %s: frame=%dx%d (%d bytes) -> hIcon=0x%x",
+		name, frame.Width, frame.Height, frame.Size, h)
+	return h
 }
 
 func loadTrayIcons() trayIcons {
+	targetPx, taskbarDPI := getTrayIconTargetPx()
+	logTrayf("Tray icon metrics: targetPx=%d (taskbar_dpi=%d)", targetPx, taskbarDPI)
 	return trayIcons{
-		done:    createBadgeIcon(0xFF34D399, 0xFF6EE7B7, 0xFF064E3B, glyphCheck), // Green #34D399
-		pending: createBadgeIcon(0xFF60A5FA, 0xFF93C5FD, 0xFFFFFFFF, glyphStar),  // Blue #60A5FA
-		running: createBadgeIcon(0xFFFB923C, 0xFFFDBA74, 0xFFFFFFFF, glyphRun),   // Orange #FB923C
-		paused:  createBadgeIcon(0xFF9CA3AF, 0xFFD1D5DB, 0xFF1F2937, glyphPause), // Gray #9CA3AF
+		pending: loadOneTrayIcon("bing_pending.ico", bingPendingICO, targetPx),
+		done:    loadOneTrayIcon("bing_done.ico", bingDoneICO, targetPx),
+		running: loadOneTrayIcon("bing_running.ico", bingRunningICO, targetPx),
+		paused:  loadOneTrayIcon("bing_paused.ico", bingPausedICO, targetPx),
 	}
 }

@@ -1202,7 +1202,7 @@ class TestPhase86Fixes(unittest.TestCase):
         self.assertEqual(seen_flags, [True])
 
         sched_ps1 = (ROOT_DIR / "schedule_setup.ps1").read_text(encoding="utf-8")
-        self.assertIn("-ExecutionTimeLimit (New-TimeSpan -Minutes 25)", sched_ps1)
+        self.assertIn("-ExecutionTimeLimit (New-TimeSpan -Minutes 35)", sched_ps1)
         self.assertIn("-MultipleInstances IgnoreNew", sched_ps1)
         self.assertNotIn("--no-exit-on-cooldown", sched_ps1)
 

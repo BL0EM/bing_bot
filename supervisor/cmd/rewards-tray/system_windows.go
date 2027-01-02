@@ -196,7 +196,7 @@ if (-not $logon) {
     $logon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 }
 $logon.Enabled = $true
-$settings = New-ScheduledTaskSettingsSet -WakeToRun -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RunOnlyIfNetworkAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew
+$settings = New-ScheduledTaskSettingsSet -WakeToRun -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RunOnlyIfNetworkAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 35) -MultipleInstances IgnoreNew
 Set-ScheduledTask -TaskName $taskName -Trigger @($daily, $logon) -Settings $settings | Out-Null
 `, taskSchedName, sh, sm, interval)
 

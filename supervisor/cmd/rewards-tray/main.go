@@ -27,10 +27,11 @@ const (
 	nimAddMaxRetries = 3
 	nimAddRetryDelay = 300 * time.Millisecond
 
-	wmApp            = 0x8000
-	wmTrayCallback   = wmApp + 1
-	wmAppRefreshDone = wmApp + 2
-	wmAppBalloon     = wmApp + 3
+	wmApp             = 0x8000
+	wmTrayCallback    = wmApp + 1
+	wmAppRefreshDone  = wmApp + 2
+	wmAppBalloon      = wmApp + 3
+	wmAppPopupRefresh = wmApp + 4
 
 	wmTimer         = 0x0113
 	wmLButtonDblClk = 0x0203
@@ -319,13 +320,19 @@ func (app *trayApp) requestRefreshAsync() {
 	}()
 }
 
+func (app *trayApp) requestPopupRefreshAsync() {
+	if app.hwnd != 0 {
+		_, _, _ = procPostMessageW.Call(uintptr(app.hwnd), wmAppPopupRefresh, 0, 0)
+	}
+}
+
 func (app *trayApp) quit() {
 	if app.quitting {
 		return
 	}
 	app.quitting = true
 	logTrayf("Tray quitting cleanly...")
-	CloseActiveDarkPopup()
+	CloseActiveDarkPopup("QUIT")
 	_, _, _ = procKillTimer.Call(uintptr(app.hwnd), timerRefreshID)
 	_, _, _ = procKillTimer.Call(uintptr(app.hwnd), timerFgTrackID)
 	app.deleteTrayIcon()
@@ -357,6 +364,13 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case wmAppRefreshDone:
 		if app != nil {
 			app.updateTrayAppearance()
+			RefreshActiveDarkPopup()
+		}
+		return 0
+	case wmAppPopupRefresh:
+		if app != nil {
+			app.updateTrayAppearance()
+			RefreshActiveDarkPopup()
 		}
 		return 0
 	case wmAppBalloon:
@@ -368,11 +382,12 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if app == nil {
 			return 0
 		}
-		switch uint32(lParam & 0xFFFF) {
+		trayMsg := uint32(lParam & 0xFFFF)
+		switch trayMsg {
 		case wmRButtonUp, wmLButtonUp:
-			app.showContextMenu()
+			app.showContextMenu(trayMsgName(trayMsg))
 		case wmLButtonDblClk:
-			CloseActiveDarkPopup()
+			CloseActiveDarkPopup("TRAY_TOGGLE")
 			app.openSettingsDialog()
 		}
 		return 0
@@ -416,7 +431,8 @@ func main() {
 		return
 	}
 	defer shutdownGdiplus(gdipToken)
-	logTrayf("GDI+ initialized (font=%s)", resolveUIFontName())
+	dispFont, bodyFont, smallFont := resolveUIFonts()
+	logTrayf("GDI+ initialized (fonts: display=%q, body=%q, small=%q)", dispFont, bodyFont, smallFont)
 
 	cfg, _ := shared.LoadConfig(rootDir)
 	icons := loadTrayIcons()
