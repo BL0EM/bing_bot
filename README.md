@@ -1,51 +1,76 @@
-# Công cụ kiếm tiền tiêu vặt — Bản nâng cấp cho **BienLon** (`vodanhntmk`)
+# Công cụ kiếm tiền tiêu vặt — Bản nâng cấp **Cartoon 3D + 15 Ngôn ngữ + macOS Genie**
 
-> **Bản fork & nâng cấp** từ dự án gốc [nguyencongbaongoc/bing_bot](https://github.com/nguyencongbaongoc/bing_bot), được tối ưu và hoàn thiện bởi **vodanhntmk** để chạy ổn định kiến trúc **Phase 9.0 Polyglot**, kết hợp nguồn từ khóa thực tế và điều khiển trực tiếp **Microsoft Rewards Desktop App** qua CDP.
+> **Bản fork & nâng cấp** từ dự án gốc [nguyencongbaongoc/bing_bot](https://github.com/nguyencongbaongoc/bing_bot), được tối ưu và hoàn thiện bởi **BL0EM (`vodanhntmk`)** để chạy ổn định kiến trúc **Phase 9.0 Polyglot**, kết hợp giao diện hoạt hình pastel 3D, hiệu ứng lò xo mượt như macOS, **15 ngôn ngữ phổ biến nhất thế giới**, hiệu ứng **Genie minimize chéo thật**, và tích hợp khay hệ thống **`rewards-tray.exe`**.
 
 ---
 
-## 🚀 Những nâng cấp & thay đổi so với bản gốc
+## 📸 So sánh giao diện gốc và giao diện đã nâng cấp
 
-### 1. Kết hợp nguồn từ khóa **Google Trends VN + `words.js`** ([core/planner.py](core/planner.py))
-- Ưu tiên lấy xu hướng nóng theo thời gian thực từ **Google Trends RSS Việt Nam** (`https://trends.google.com/trending/rss?geo=VN`).
-- Trộn trực tiếp với danh sách từ khóa **`words.js`** đi kèm ngay trong thư mục gốc dự án (chạy tốt trên mọi máy, không phụ thuộc đường dẫn ổ `D:\`).
-- Vẫn giữ nguyên cơ chế lọc trùng **30 ngày** trong SQLite (`data/rewards.db`) và lọc tương đồng **Jaccard**.
+| Hạng mục | Trước (Bản gốc / Edge mặc định) | Sau (Bản nâng cấp) |
+| --- | :---: | :---: |
+| **Thanh tiêu đề & Cửa sổ** | ![Before titlebar](docs/screenshots/before_titlebar.png) | ![App and Tray upgraded](docs/screenshots/app_and_tray_after.jpg) |
+| **Khay hệ thống `rewards-tray.exe`** | ![Tray before](docs/screenshots/tray_before.jpg) | ![Hover pill bold border](docs/screenshots/hover_pill.png) |
 
-### 2. Tự động kết nối & làm quest / Keep earning trên **Microsoft Rewards Desktop App** ([browser-worker/src/rewards_app.ts](browser-worker/src/rewards_app.ts))
-- **Tự tìm app qua Windows Registry (`HKCU\...\AppModel\Repository\Packages`)** — không cần quyền Administrator, tự khởi chạy `microsoft-rewards-desktop.exe` kèm biến môi trường riêng:
-  ```text
-  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9229
-  ```
-  *(chỉ áp dụng cho tiến trình app, không làm ảnh hưởng biến môi trường toàn hệ thống Windows).*
-- **Tự động bỏ qua mượt mà nếu máy chưa cài Microsoft Rewards Desktop App**: nếu máy người dùng không có app này, công cụ sẽ tự bỏ qua bước App mà không báo lỗi hay chờ timeout.
-- **Sửa lỗi quét mục Keep earning**: tự động click và mở trực tiếp các thẻ offer (`Complete this puzzle`, `Do you know the answer?`, ...) để hệ thống ghi nhận cộng điểm.
+### Hiệu ứng thu nhỏ **macOS Genie** chéo vào đúng icon Taskbar
+![macOS Genie Minimize](docs/screenshots/genie_minimize.jpg)
 
-### 3. Tự lặp cho đến khi **MAX điểm Search (`90/90 PC` & `60/60 Mobile`)** ([run_until_max.ps1](run_until_max.ps1), [run_polyglot.bat](run_polyglot.bat))
-- Bản gốc `run.bat` gọi `runner.py` (Phase 8.6 cũ, không tương thích `core/` mới).
-- Thêm launcher mới **`run_polyglot.bat`** + **`run_until_max.ps1`** chạy đủ chu trình Phase 9.0:
-  1. `core/main.py --phase api-and-plan`
-  2. `node browser-worker/dist/index.js`
-  3. `core/main.py --phase ingest-result`
-- Sau mỗi đợt, tự kiểm tra `data/daily_status.json`:
-  - Chưa max và chạm Cooldown của Microsoft (`exit 20`) → **tự nghỉ 16 phút** rồi chạy đợt tiếp.
-  - Chưa max và không bị Cooldown → nghỉ ngắn **15–25 giây** rồi chạy tiếp.
-  - Cả **PC `90/90`** và **Mobile `60/60`** đều đạt max → **tự dừng**.
+---
 
-### 4. Đọc lại tiến độ search ngay sau bước Mobile ([browser-worker/src/index.ts](browser-worker/src/index.ts))
-- Bổ sung bước đọc lại `pc_cur/pc_max`, `mobile_cur/mobile_max` và `points_after` ngay sau khi hoàn tất lượt search Mobile để phản ánh chính xác tiến độ mới nhất trong `worker_result.json` và `daily_status.json`.
+## 🚀 Những điểm nâng cấp nổi bật so với bản gốc
 
-### 5. Hướng dẫn sử dụng cực dễ (cho người không rành máy tính)
-1. **Cài đặt lần đầu (1 cú nhấp đúp)**: mở file **`setup_all.bat`** — tự cài Python `.venv`, tự build `browser-worker`, rồi tự mở giao diện chính.
-2. **Mở công cụ hằng ngày**: nhấp đúp **`run_tool.bat`** (hoặc `Mo_Cong_Cu.bat`) — tự bật **cả hai** cùng lúc:
-   - **Icon khay hệ thống `rewards-tray.exe`** (giao diện kính mờ ở góc phải Taskbar).
-   - **Bảng điều khiển Fluent/Apple dark glass** (`app_web_server.py`, chạy mượt trong cửa sổ Edge gọn nhẹ):
-     - Bấm **Đăng nhập tài khoản Microsoft** (chỉ 1 lần đầu; tự lưu vào `profiles/default/`).
-     - Bấm **Bắt đầu kiếm điểm ngay** — tự chạy đến khi **MAX `90/90` PC & `60/60` Mobile** rồi hiện thông báo hoàn thành + ghi tóm tắt `data/daily_summary.txt`.
-     - Công tắc mượt kiểu iOS cho PC, Mobile, App Rewards, Duyệt Edge 30 phút, Tự chạy sau khi mở máy 5 phút, Hiện trình duyệt khi chạy, và chỉnh phút nghỉ Cooldown.
-     - Bấm **Dọn rác & nhẹ máy** để xóa cache tạm & log cũ (> 60 ngày) mà giữ nguyên đăng nhập.
-     - Ngăn **Nhật ký hoạt động** gọn gàng (bấm để mở rộng/thu gọn).
+### 1. Giao diện **Cartoon Pastel 3D** & Thanh tiêu đề macOS (`app_web_server.py`)
+- Thiết kế hoàn toàn mới theo phong cách **3D hoạt hình pastel** (`#DFF6FF` → `#FFF8E7` → `#E6FFF3`), viền mực đậm `#2B2D42`, bóng đổ comic sắc nét.
+- **Nhuộm thanh tiêu đề Windows 11 qua DWM** đồng màu xanh pastel `#DFF6FF`, giữ nguyên bóng đổ DWM, bo góc mượt khử răng cưa, Aero Snap và animation minimize/maximize gốc.
+- **Thanh `mac-bar` 3 nút đèn giao thông macOS** kéo thả mượt mà bằng `SetWindowPos` delta (không lỗi thread capture).
+- **Con trỏ chuột hoạt hình độc quyền** (mũi tên vàng & bàn tay chỉ 1 ngón) áp dụng đồng bộ trên toàn bộ nút, công tắc và dòng `Tùy chọn`.
+- **Hồ sơ riêng & bảo mật giao diện**: chặn `F12`, `DevTools`, chuột phải trình duyệt, ẩn thanh cuộn tối mặc định.
 
-*(Hoặc dùng dòng lệnh nhanh qua `run_polyglot.bat`, `run_polyglot.bat --debug`, `run_polyglot.bat --once`.)*
+### 2. Hiệu ứng thu nhỏ **macOS Genie thật** (chéo vào đúng icon Taskbar)
+- Chụp ảnh cửa sổ một lần bằng `PrintWindow(PW_RENDERFULLCONTENT)` — **không resize Edge** nên không giật/reflow.
+- Dựng cửa sổ overlay trong suốt (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST`) dùng `StretchBlt` chế độ **`HALFTONE`**, bẻ cong từng dải ngang `2px` theo đường cong **quintic smootherstep** hút chéo thẳng vào đúng tâm nút app trên Taskbar (tự tìm bằng `UIAutomationClient`).
+- Tự tắt chuyển cảnh mặc định của Windows trong khoảnh khắc thu nhỏ (`DWMWA_TRANSITIONS_FORCEDISABLED`) để không hiện cửa sổ bóng ma phía sau.
+
+### 3. Định danh riêng trên Taskbar Windows
+- Gán `PKEY_AppUserModel_ID`, `RelaunchDisplayNameResource`, `RelaunchIconResource` và `RelaunchCommand` qua `SHGetPropertyStoreForWindow` để khi **chuột phải trên Taskbar** hiện đúng tên **“Công cụ kiếm tiền tiêu vặt”** và icon đồng xu của app thay vì Microsoft Edge.
+
+### 4. Khay hệ thống `rewards-tray.exe` siêu mượt (~120fps sub-pixel)
+- **Khớp hoàn toàn độ cong viền ngoài** với bo góc `DWMWCP_ROUND` (8 DIPs) của Windows 11 — không còn nền lòi ra ở 4 góc.
+- **Khung đen đậm `#2B2D42` (2px) + bóng đáy 2px** bao quanh thành phần đang hover, đồng bộ với `.liquid-pill` của app.
+- **Vật lý lò xo (Damped Spring) giống app** (`stiffness = 400`, `damping = 24`, thêm `VelAlpha`), tích phân chia nhỏ `<= 4ms` giúp mượt đều trên màn hình 60Hz/120Hz/144Hz.
+- **Vẽ sub-pixel (`drawGlassPillF`) + cache nền (`bgCache`) + `timeBeginPeriod(1)` theo refcount** + `RedrawWindow(RDW_UPDATENOW)` giúp đạt ~120fps khi di chuột và **0% CPU** khi nghỉ.
+
+### 5. Hỗ trợ **15 ngôn ngữ phổ biến nhất thế giới** (đổi tức thì 0ms)
+Chọn ngay trong mục **Tùy chọn → Ngôn ngữ giao diện** (tự động lưu lại cho lần mở sau):
+- 🇻🇳 Tiếng Việt (`vi`) · 🇬🇧 English (`en`) · 🇹🇭 ภาษาไทย (`th`) · 🇨🇳 中文 (简体) (`zh-CN`) · 🇮🇳 हिन्दी (`hi`)
+- 🇪🇸 Español (`es`) · 🇫🇷 Français (`fr`) · 🇸🇦 العربية (`ar`, tự bật RTL) · 🇧🇷 Português (`pt`) · 🇷🇺 Русский (`ru`)
+- 🇯🇵 日本語 (`ja`) · 🇰🇷 한국어 (`ko`) · 🇩🇪 Deutsch (`de`) · 🇮🇩 Bahasa Indonesia (`id`) · 🇮🇹 Italiano (`it`)
+
+*(Chuyển trực tiếp bằng bộ `I18N_MAP` tích hợp sẵn — không phụ thuộc vào giới hạn dịch `localhost` của Microsoft Edge.)*
+
+### 6. Các nâng cấp lõi tự động hóa (Core Polyglot Phase 9.0)
+- **Kết hợp nguồn từ khóa Google Trends VN + `words.js`** ([core/planner.py](core/planner.py)), lọc trùng 30 ngày SQLite + Jaccard.
+- **Tự kết nối & làm quest trên Microsoft Rewards Desktop App** ([browser-worker/src/rewards_app.ts](browser-worker/src/rewards_app.ts)) qua Registry + CDP, tự bỏ qua mượt nếu máy chưa cài app.
+- **Tự lặp cho đến khi MAX `90/90 PC` & `60/60 Mobile`** ([run_until_max.ps1](run_until_max.ps1), [run_polyglot.bat](run_polyglot.bat)).
+- **Đọc lại tiến độ search ngay sau bước Mobile** ([browser-worker/src/index.ts](browser-worker/src/index.ts)).
+
+---
+
+## 📖 Hướng dẫn sử dụng nhanh
+
+1. **Cài đặt lần đầu (1 cú nhấp đúp):** mở **`setup_all.bat`** — tự cài Python `.venv`, build `browser-worker`, và mở giao diện chính.
+2. **Mở công cụ hằng ngày:** nhấp đúp **`run_tool.bat`** (hoặc `Mo_Cong_Cu.bat`) để bật cùng lúc:
+   - **Icon khay hệ thống `rewards-tray.exe`** ở góc phải Taskbar.
+   - **Bảng điều khiển hoạt hình** (`app_web_server.py`).
+3. **Thao tác cơ bản trong app:**
+   - Bấm **Đăng nhập tài khoản Microsoft** (chỉ 1 lần đầu; tự lưu vào `profiles/default/`).
+   - Bấm **Bắt đầu kiếm điểm ngay** — tự chạy lặp tới khi đạt **MAX `90/90 PC` & `60/60 Mobile`**.
+   - Bật/tắt các công tắc trong **Tùy chọn**: PC, Mobile, App Rewards, Duyệt Edge 30 phút, Tự chạy sau khi mở máy 5 phút, Hiện trình duyệt khi chạy, chỉnh **Cooldown**.
+   - Đổi **Ngôn ngữ giao diện** giữa 15 ngôn ngữ ngay lập tức.
+   - Bấm nút **vàng** trên thanh `mac-bar` để xem hiệu ứng thu nhỏ **macOS Genie** chéo vào Taskbar.
+   - Bấm **Dọn rác & nhẹ máy** để xóa cache tạm & log cũ (> 60 ngày) mà vẫn giữ nguyên đăng nhập.
+   - Bấm **Nhật ký hoạt động** để xem/ẩn log theo thời gian thực.
+
+*(Hoặc chạy dòng lệnh nhanh qua `run_polyglot.bat`, `run_polyglot.bat --debug`, `run_polyglot.bat --once`.)*
 
 > **Test riêng app Microsoft Rewards Desktop** (không chạy lại search/web):
 > ```cmd

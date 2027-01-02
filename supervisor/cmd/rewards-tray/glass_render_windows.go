@@ -353,90 +353,118 @@ func (s *bgraSurface) drawRoundedRectBorder(rc RectI, radius float64, strokePx f
 	}
 }
 
-// drawGlassPill draws the sliding liquid-glass hover capsule with radial cursor specular glow
-// and smooth transition toward rose glass when dangerMix -> 1.
+// drawGlassPill draws the sliding cartoon hover capsule with integer bounds.
 func (s *bgraSurface) drawGlassPill(rc RectI, radius float64, cursorX float64, alphaMul float64, dangerMix float64) {
-	if rc.Right <= rc.Left || rc.Bottom <= rc.Top || alphaMul <= 0.005 {
+	s.drawGlassPillF(float64(rc.Left), float64(rc.Top), float64(rc.Right), float64(rc.Bottom), radius, cursorX, alphaMul, dangerMix)
+}
+
+// drawGlassPillF draws the sliding cartoon hover capsule using sub-pixel floating-point bounds
+// matching app_web_server.py (.liquid-pill): subtle 2px bottom shadow, warm butter-yellow fill
+// (#FFF3BF -> coral #FFD6D6 on danger), radial cursor specular glow, and a crisp 2px bold dark
+// ink border (#2B2D42) anti-aliased at sub-pixel precision for silky smooth animation.
+func (s *bgraSurface) drawGlassPillF(left, top, right, bottom, radius, cursorX, alphaMul, dangerMix float64) {
+	if right <= left || bottom <= top || alphaMul <= 0.005 {
 		return
 	}
 	alphaMul = clamp01(alphaMul)
 	dangerMix = clamp01(dangerMix)
 
-	x0 := rc.Left - 1
-	if x0 < 0 {
-		x0 = 0
-	}
-	y0 := rc.Top - 1
-	if y0 < 0 {
-		y0 = 0
-	}
-	x1 := rc.Right + 1
-	if x1 > s.w {
-		x1 = s.w
-	}
-	y1 := rc.Bottom + 1
-	if y1 > s.h {
-		y1 = s.h
-	}
+	const strokePx = 2.0
+	const halfStroke = strokePx * 0.5
+	const shadowOffY = 2.0
 
-	hw := float64(rc.Right-rc.Left) * 0.5
-	hh := float64(rc.Bottom-rc.Top) * 0.5
-	cx := float64(rc.Left) + hw
-	cy := float64(rc.Top) + hh
+	hw := (right - left) * 0.5
+	hh := (bottom - top) * 0.5
+	cx := left + hw
+	cy := top + hh
 	maxR := math.Min(hw, hh)
 	if radius > maxR {
 		radius = maxR
+	}
+
+	// Bounding box covers both the pill (+1px AA) and the 2px bottom shadow.
+	x0 := int32(math.Floor(left)) - 1
+	if x0 < 0 {
+		x0 = 0
+	}
+	y0 := int32(math.Floor(top)) - 1
+	if y0 < 0 {
+		y0 = 0
+	}
+	x1 := int32(math.Ceil(right)) + 1
+	if x1 > s.w {
+		x1 = s.w
+	}
+	y1 := int32(math.Ceil(bottom+shadowOffY)) + 1
+	if y1 > s.h {
+		y1 = s.h
 	}
 
 	// Matching cartoon hover pill: warm butter yellow (#FFF3BF) -> soft coral (#FFD6D6) on danger
 	baseR := lerpF(0xFF, 0xFF, dangerMix)
 	baseG := lerpF(0xF3, 0xD6, dangerMix)
 	baseB := lerpF(0xBF, 0xD6, dangerMix)
+	baseRU8 := uint8(math.Round(baseR))
+	baseGU8 := uint8(math.Round(baseG))
+	baseBU8 := uint8(math.Round(baseB))
 
-	topFillA := lerpF(0.95, 0.96, dangerMix)
-	botFillA := lerpF(0.90, 0.92, dangerMix)
-	topBorderA := lerpF(0.95, 0.95, dangerMix)
-	botBorderA := lerpF(0.90, 0.90, dangerMix)
-	glowR := math.Max(68.0, float64(rc.Right-rc.Left)*0.30)
+	topFillA := lerpF(0.98, 0.98, dangerMix)
+	botFillA := lerpF(0.94, 0.94, dangerMix)
+	glowR := math.Max(68.0, (right-left)*0.30)
 
-	hSpan := float64(rc.Bottom - rc.Top)
+	hSpan := bottom - top
 	if hSpan <= 0 {
 		hSpan = 1
 	}
 
+	strokeHW := hw - halfStroke
+	strokeHH := hh - halfStroke
+	strokeR := radius
+	if maxSR := math.Min(strokeHW, strokeHH); strokeR > maxSR {
+		strokeR = maxSR
+	}
+
 	for y := y0; y < y1; y++ {
 		py := float64(y) + 0.5
-		vy := clamp01((py - float64(rc.Top)) / hSpan)
+		vy := clamp01((py - top) / hSpan)
 		fillA := lerpF(topFillA, botFillA, vy)
-		bdrA := lerpF(topBorderA, botBorderA, vy)
 
 		for x := x0; x < x1; x++ {
 			px := float64(x) + 0.5
+
+			// 1. Subtle cartoon drop shadow matching box-shadow: 0 2px 0 rgba(43, 45, 66, 0.2)
+			ds := signedDistRoundedRect(px, py-shadowOffY, cx, cy, hw, hh, radius)
+			scov := clamp01(0.5 - ds)
+			if scov > 0.004 {
+				sa := uint8(math.Round(51.0 * alphaMul * scov))
+				if sa > 0 {
+					s.blendPixelPremul(x, y, 0x2B, 0x2D, 0x42, sa)
+				}
+			}
+
+			// 2. Pill fill + cursor-trailing radial specular glow
 			d := signedDistRoundedRect(px, py, cx, cy, hw, hh, radius)
 			insideCov := clamp01(0.5 - d)
-			if insideCov <= 0.004 {
-				continue
+			if insideCov > 0.004 {
+				dist := math.Hypot(px-cursorX, (py-cy)*1.4)
+				glow := 0.0
+				if dist < glowR {
+					u := 1.0 - dist/glowR
+					glow = u * u * lerpF(0.105, 0.09, dangerMix)
+				}
+				totalFillA := (fillA + glow) * alphaMul * insideCov
+				if totalFillA > 0.002 {
+					s.blendPixelPremul(x, y, baseRU8, baseGU8, baseBU8, uint8(math.Round(clamp01(totalFillA)*255)))
+				}
 			}
 
-			// Radial specular highlight trailing cursorX inside the capsule
-			dist := math.Hypot(px-cursorX, (py-cy)*1.4)
-			glow := 0.0
-			if dist < glowR {
-				u := 1.0 - dist/glowR
-				glow = u * u * lerpF(0.105, 0.09, dangerMix)
-			}
-
-			totalFillA := (fillA + glow) * alphaMul * insideCov
-			if totalFillA > 0.002 {
-				s.blendPixelPremul(x, y, uint8(math.Round(baseR)), uint8(math.Round(baseG)), uint8(math.Round(baseB)), uint8(math.Round(clamp01(totalFillA)*255)))
-			}
-
-			// 1px specular border along inner rim
-			borderCov := clamp01(0.9 - math.Abs(d+0.5))
-			if borderCov > 0.004 {
-				a := bdrA * alphaMul * borderCov
-				if a > 0.002 {
-					s.blendPixelPremul(x, y, uint8(math.Round(baseR)), uint8(math.Round(baseG)), uint8(math.Round(baseB)), uint8(math.Round(clamp01(a)*255)))
+			// 3. Bold dark ink border (#2B2D42, 2px) anti-aliased at sub-pixel precision
+			db := signedDistRoundedRect(px, py, cx, cy, strokeHW, strokeHH, strokeR)
+			bcov := clamp01(halfStroke + 0.5 - math.Abs(db))
+			if bcov > 0.004 {
+				ba := uint8(math.Round(255.0 * alphaMul * bcov))
+				if ba > 0 {
+					s.blendPixelPremul(x, y, 0x2B, 0x2D, 0x42, ba)
 				}
 			}
 		}

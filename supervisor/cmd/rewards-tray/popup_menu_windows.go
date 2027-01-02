@@ -51,7 +51,7 @@ const (
 	timerOpenSubmenu  = 101
 	timerCloseSubmenu = 102
 	timerAnimID       = 103
-	glassAnimTickMs   = 15
+	glassAnimTickMs   = 8 // ~120fps when paired with active timeBeginPeriod(1)
 
 	dtLeft        = 0x00000000
 	dtCenter      = 0x00000001
@@ -88,7 +88,39 @@ var (
 	procBitBlt              = modGdi32UI.NewProc("BitBlt")
 	procSetBkMode           = modGdi32UI.NewProc("SetBkMode")
 	procSetTextColor        = modGdi32UI.NewProc("SetTextColor")
+	procRedrawWindow        = modUser32UI.NewProc("RedrawWindow")
+	modWinmm                = windows.NewLazySystemDLL("winmm.dll")
+	procTimeBeginPeriod     = modWinmm.NewProc("timeBeginPeriod")
+	procTimeEndPeriod       = modWinmm.NewProc("timeEndPeriod")
+
+	timerResMu    sync.Mutex
+	timerResCount int
 )
+
+const (
+	rdwInvalidate = 0x0001
+	rdwUpdateNow  = 0x0100
+)
+
+func acquireHiResTimer() {
+	timerResMu.Lock()
+	if timerResCount == 0 {
+		_, _, _ = procTimeBeginPeriod.Call(1)
+	}
+	timerResCount++
+	timerResMu.Unlock()
+}
+
+func releaseHiResTimer() {
+	timerResMu.Lock()
+	if timerResCount > 0 {
+		timerResCount--
+		if timerResCount == 0 {
+			_, _, _ = procTimeEndPeriod.Call(1)
+		}
+	}
+	timerResMu.Unlock()
+}
 
 type paintStruct struct {
 	hdc         uintptr
@@ -124,9 +156,11 @@ type popupLevel struct {
 	checkColW    int32
 	chevronColW  int32
 	surf             *bgraSurface
+	bgCache          *bgraSurface
 	anim             GlassAnimState
 	lastAnimTick     time.Time
 	animRunning      bool
+	hiResTimerHeld   bool
 	closeTimerActive bool
 	closeTimerIsSafe bool
 	lastScreenPt     PointI
@@ -298,9 +332,27 @@ func (s *popupSession) ensureLevelAnimTimer(lvl *popupLevel) {
 		return
 	}
 	if !lvl.animRunning {
+		if !lvl.hiResTimerHeld {
+			acquireHiResTimer()
+			lvl.hiResTimerHeld = true
+		}
 		lvl.lastAnimTick = time.Now()
 		lvl.animRunning = true
 		_, _, _ = procSetTimer.Call(uintptr(lvl.hwnd), timerAnimID, glassAnimTickMs, 0)
+	}
+}
+
+func (s *popupSession) stopLevelAnimTimer(lvl *popupLevel) {
+	if lvl == nil {
+		return
+	}
+	if lvl.hwnd != 0 {
+		_, _, _ = procKillTimer.Call(uintptr(lvl.hwnd), timerAnimID)
+	}
+	lvl.animRunning = false
+	if lvl.hiResTimerHeld {
+		releaseHiResTimer()
+		lvl.hiResTimerHeld = false
 	}
 }
 
@@ -329,8 +381,11 @@ func (s *popupSession) setPillTarget(lvl *popupLevel, idx int, targetAlpha float
 				lvl.anim.Initialized = true
 				lvl.anim.CurY = lvl.anim.TargetY
 				lvl.anim.CurH = lvl.anim.TargetH
+				lvl.anim.VelY = 0
+				lvl.anim.VelH = 0
 				lvl.anim.CurX = lvl.anim.TargetX
 				lvl.anim.CurAlpha = targetAlpha
+				lvl.anim.VelAlpha = 0
 				lvl.anim.CurDangerMix = lvl.anim.TargetDanger
 				return
 			}
@@ -341,6 +396,9 @@ func (s *popupSession) setPillTarget(lvl *popupLevel, idx int, targetAlpha float
 	lvl.anim.TargetAlpha = 0
 	if immediate {
 		lvl.anim.CurAlpha = 0
+		lvl.anim.VelAlpha = 0
+		lvl.anim.VelY = 0
+		lvl.anim.VelH = 0
 		lvl.anim.Initialized = false
 		return
 	}
@@ -540,14 +598,17 @@ func (s *popupSession) closeLevelsFrom(fromIdx int) {
 		if lvl.hwnd != 0 {
 			_, _, _ = procKillTimer.Call(uintptr(lvl.hwnd), timerOpenSubmenu)
 			_, _, _ = procKillTimer.Call(uintptr(lvl.hwnd), timerCloseSubmenu)
-			_, _, _ = procKillTimer.Call(uintptr(lvl.hwnd), timerAnimID)
-			lvl.animRunning = false
+			s.stopLevelAnimTimer(lvl)
 			_, _, _ = procDestroyWindow.Call(uintptr(lvl.hwnd))
 			lvl.hwnd = 0
 		}
 		if lvl.surf != nil {
 			lvl.surf.Destroy()
 			lvl.surf = nil
+		}
+		if lvl.bgCache != nil {
+			lvl.bgCache.Destroy()
+			lvl.bgCache = nil
 		}
 	}
 	if fromIdx < len(s.levels) {
@@ -886,28 +947,43 @@ func (s *popupSession) paintLevel(lvl *popupLevel) {
 	}
 
 	// Vibrant 3D cartoon pastel gradient (#FFF4CC sunny cream -> #D9F7FF sky mint)
-	topA := uint8(math.Round(250.0 * alphaScale))
-	botA := uint8(math.Round(252.0 * alphaScale))
-	surf.fillGlassBackground(0xFF, 0xF4, 0xCC, topA, 0xD9, 0xF7, 0xFF, botA)
+	if alphaScale >= 0.999 {
+		if lvl.bgCache == nil {
+			lvl.bgCache = newBGRASurface(w, h)
+			lvl.bgCache.fillGlassBackground(0xFF, 0xF4, 0xCC, 250, 0xD9, 0xF7, 0xFF, 252)
+		} else if lvl.bgCache.w != w || lvl.bgCache.h != h {
+			lvl.bgCache.EnsureSize(w, h)
+			lvl.bgCache.fillGlassBackground(0xFF, 0xF4, 0xCC, 250, 0xD9, 0xF7, 0xFF, 252)
+		}
+		copy(surf.pixels, lvl.bgCache.pixels)
+	} else {
+		topA := uint8(math.Round(250.0 * alphaScale))
+		botA := uint8(math.Round(252.0 * alphaScale))
+		surf.fillGlassBackground(0xFF, 0xF4, 0xCC, topA, 0xD9, 0xF7, 0xFF, botA)
+	}
 
-	// Crisp comic dark ink outer rim (#2B2D42)
-	outerR := float64(scalePx(14, dpi))
-	surf.drawRoundedRectBorder(RectI{Left: 0, Top: 0, Right: w, Bottom: h}, outerR, 2.0, 0x2B, 0x2D, 0x42, uint8(math.Round(255*alphaScale)))
-
-	pillInset := scalePx(5, dpi)
-	pillRadius := float64(scalePx(7, dpi))
+	pillInset := float64(scalePx(6, dpi))
+	pillRadius := float64(scalePx(10, dpi))
 	sepInset := scalePx(12, dpi)
 
-	// Single dynamic liquid-glass pill under cursor (no second static glass box on openSubIdx)
+	// Single dynamic sliding pill under cursor rendered at sub-pixel precision (no second static box on openSubIdx)
 	if lvl.anim.CurAlpha > 0.01 && lvl.anim.CurH > 2 {
-		pr := RectI{
-			Left:   pillInset,
-			Top:    int32(math.Round(lvl.anim.CurY)),
-			Right:  w - pillInset,
-			Bottom: int32(math.Round(lvl.anim.CurY + lvl.anim.CurH)),
-		}
-		surf.drawGlassPill(pr, pillRadius, lvl.anim.CurX, lvl.anim.CurAlpha*alphaScale, lvl.anim.CurDangerMix)
+		surf.drawGlassPillF(
+			pillInset,
+			lvl.anim.CurY,
+			float64(w)-pillInset,
+			lvl.anim.CurY+lvl.anim.CurH,
+			pillRadius,
+			lvl.anim.CurX,
+			lvl.anim.CurAlpha*alphaScale,
+			lvl.anim.CurDangerMix,
+		)
 	}
+
+	// Crisp comic dark ink outer rim (#2B2D42) aligned flush with Windows 11 DWMWCP_ROUND (8 DIPs)
+	outerStroke := 2.0
+	outerR := math.Max(1.0, float64(scalePx(8, dpi))-outerStroke*0.5)
+	surf.drawRoundedRectBorder(RectI{Left: 0, Top: 0, Right: w, Bottom: h}, outerR, outerStroke, 0x2B, 0x2D, 0x42, uint8(math.Round(255*alphaScale)))
 
 	bodyPx := scalePx(13, dpi)
 	smallPx := scalePx(11, dpi)
@@ -1163,10 +1239,11 @@ func darkPopupWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 				}
 			}
 
-			_, _, _ = procInvalidateRect.Call(hwnd, 0, 0)
+			// Present immediately with no WM_PAINT queue lag.
+			_, _, _ = procRedrawWindow.Call(hwnd, 0, 0, rdwInvalidate|rdwUpdateNow)
 			if !active {
-				_, _, _ = procKillTimer.Call(hwnd, timerAnimID)
-				lvl.animRunning = false
+				s := sess
+				s.stopLevelAnimTimer(lvl)
 			}
 			return 0
 		}

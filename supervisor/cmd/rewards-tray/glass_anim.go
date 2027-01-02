@@ -5,7 +5,7 @@ import (
 	"math"
 )
 
-// GlassAnimState holds per-window sliding liquid-glass pill and submenu reveal animation state.
+// GlassAnimState holds per-window sliding cartoon pill and submenu reveal animation state.
 type GlassAnimState struct {
 	Initialized    bool
 	CurY           float64
@@ -13,6 +13,7 @@ type GlassAnimState struct {
 	VelY           float64
 	VelH           float64
 	CurAlpha       float64
+	VelAlpha       float64
 	CurX           float64
 	CurDangerMix   float64
 	TargetY        float64
@@ -24,7 +25,8 @@ type GlassAnimState struct {
 	RevealDir      float64 // -1 slide left, +1 slide right
 }
 
-// stepGlassAnim advances the sliding glass capsule using damped spring physics
+// stepGlassAnim advances the sliding pill using damped spring physics matching app_web_server.py
+// (stiffness=400, damping=24 for Y/H; stiffness=280, damping=24 for alpha)
 // and advances submenu reveal animation by dtMs milliseconds.
 // Returns true while any value is still moving so the caller can stop the timer at 0% idle CPU.
 func stepGlassAnim(st *GlassAnimState, dtMs float64) bool {
@@ -34,13 +36,14 @@ func stepGlassAnim(st *GlassAnimState, dtMs float64) bool {
 	if dtMs < 4.0 {
 		dtMs = 4.0
 	}
-	if dtMs > 50.0 {
-		dtMs = 50.0
+	if dtMs > 32.0 {
+		dtMs = 32.0
 	}
 
-	dt := dtMs / 1000.0
-	const stiffness = 360.0
-	const damping = 26.0
+	const stiffness = 400.0
+	const damping = 24.0
+	const alphaStiffness = 280.0
+	const alphaDamping = 24.0
 	k := 1.0 - math.Pow(1.0-0.30, dtMs/15.0)
 	kx := 1.0 - math.Pow(1.0-0.30*0.85, dtMs/15.0)
 
@@ -52,31 +55,52 @@ func stepGlassAnim(st *GlassAnimState, dtMs float64) bool {
 		st.CurX = st.TargetX
 		st.CurDangerMix = st.TargetDanger
 		st.CurAlpha = 0
+		st.VelAlpha = 0
 		st.Initialized = true
 	}
 
 	active := false
 
 	if st.Initialized {
-		ay := (st.TargetY-st.CurY)*stiffness - st.VelY*damping
-		st.VelY += ay * dt
-		st.CurY += st.VelY * dt
+		// Sub-step integration (max 4ms per step) so spring motion is silky and
+		// frame-rate independent across 60Hz/120Hz/144Hz monitors.
+		remaining := dtMs
+		for remaining > 0 {
+			stepMs := remaining
+			if stepMs > 4.0 {
+				stepMs = 4.0
+			}
+			remaining -= stepMs
+			subDt := stepMs / 1000.0
 
-		ah := (st.TargetH-st.CurH)*stiffness - st.VelH*damping
-		st.VelH += ah * dt
-		st.CurH += st.VelH * dt
+			ay := (st.TargetY-st.CurY)*stiffness - st.VelY*damping
+			st.VelY += ay * subDt
+			st.CurY += st.VelY * subDt
 
-		st.CurAlpha += (st.TargetAlpha - st.CurAlpha) * k
+			ah := (st.TargetH-st.CurH)*stiffness - st.VelH*damping
+			st.VelH += ah * subDt
+			st.CurH += st.VelH * subDt
+
+			aa := (st.TargetAlpha-st.CurAlpha)*alphaStiffness - st.VelAlpha*alphaDamping
+			st.VelAlpha += aa * subDt
+			st.CurAlpha += st.VelAlpha * subDt
+			if st.CurAlpha < 0 {
+				st.CurAlpha = 0
+			} else if st.CurAlpha > 1 {
+				st.CurAlpha = 1
+			}
+		}
+
 		st.CurX += (st.TargetX - st.CurX) * kx
 		st.CurDangerMix += (st.TargetDanger - st.CurDangerMix) * k
 
-		if math.Abs(st.TargetY-st.CurY) < 0.4 && math.Abs(st.VelY) < 4.0 {
+		if math.Abs(st.TargetY-st.CurY) < 0.08 && math.Abs(st.VelY) < 0.4 {
 			st.CurY = st.TargetY
 			st.VelY = 0
 		} else {
 			active = true
 		}
-		if math.Abs(st.TargetH-st.CurH) < 0.4 && math.Abs(st.VelH) < 4.0 {
+		if math.Abs(st.TargetH-st.CurH) < 0.08 && math.Abs(st.VelH) < 0.4 {
 			st.CurH = st.TargetH
 			st.VelH = 0
 		} else {
@@ -87,8 +111,9 @@ func stepGlassAnim(st *GlassAnimState, dtMs float64) bool {
 		} else {
 			active = true
 		}
-		if math.Abs(st.TargetAlpha-st.CurAlpha) < 0.015 {
+		if math.Abs(st.TargetAlpha-st.CurAlpha) < 0.008 && math.Abs(st.VelAlpha) < 0.02 {
 			st.CurAlpha = st.TargetAlpha
+			st.VelAlpha = 0
 		} else {
 			active = true
 		}
@@ -102,6 +127,7 @@ func stepGlassAnim(st *GlassAnimState, dtMs float64) bool {
 			st.Initialized = false
 			st.VelY = 0
 			st.VelH = 0
+			st.VelAlpha = 0
 		}
 	}
 

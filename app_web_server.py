@@ -53,22 +53,46 @@ _UI_HWND: int = 0
 
 if sys.platform == "win32":
     _user32 = ctypes.windll.user32
+    _gdi32 = ctypes.windll.gdi32
     _dwmapi = ctypes.windll.dwmapi
-    _GWL_STYLE = -16
-    _WS_CAPTION = 0x00C00000
-    _WS_THICKFRAME = 0x00040000
     _SWP_NOSIZE = 0x0001
-    _SWP_NOMOVE = 0x0002
     _SWP_NOZORDER = 0x0004
-    _SWP_FRAMECHANGED = 0x0020
+    _SWP_NOACTIVATE = 0x0010
+    _SW_HIDE = 0
+    _SW_SHOWNA = 8
     _SW_MINIMIZE = 6
+    _SW_SHOWMINIMIZED = 2
     _SW_MAXIMIZE = 3
     _SW_RESTORE = 9
-    _WM_NCLBUTTONDOWN = 0x00A1
     _WM_CLOSE = 0x0010
-    _HTCAPTION = 2
+    _WS_POPUP = 0x80000000
+    _WS_EX_LAYERED = 0x00080000
+    _WS_EX_TRANSPARENT = 0x00000020
+    _WS_EX_TOPMOST = 0x00000008
+    _WS_EX_TOOLWINDOW = 0x00000080
+    _WS_EX_NOACTIVATE = 0x08000000
+    _LWA_COLORKEY = 0x00000001
+    _LWA_ALPHA = 0x00000002
+    _SRCCOPY = 0x00CC0020
+    _HALFTONE = 4
+    _PW_RENDERFULLCONTENT = 0x00000002
+    _DWMWA_TRANSITIONS_FORCEDISABLED = 3
+    _DWMWA_USE_IMMERSIVE_DARK_MODE = 20
     _DWMWA_WINDOW_CORNER_PREFERENCE = 33
+    _DWMWA_BORDER_COLOR = 34
+    _DWMWA_CAPTION_COLOR = 35
+    _DWMWA_TEXT_COLOR = 36
     _DWMWCP_ROUND = 2
+
+    class _WINDOWPLACEMENT(ctypes.Structure):
+        _fields_ = [
+            ("length", wintypes.UINT),
+            ("flags", wintypes.UINT),
+            ("showCmd", wintypes.UINT),
+            ("ptMinPosition", wintypes.POINT),
+            ("ptMaxPosition", wintypes.POINT),
+            ("rcNormalPosition", wintypes.RECT),
+        ]
 
 
 def _find_ui_hwnd() -> int:
@@ -99,54 +123,450 @@ def _find_ui_hwnd() -> int:
     return _UI_HWND
 
 
+def _set_dwm_int(hwnd: int, attr: int, val: int) -> None:
+    try:
+        cval = ctypes.c_uint32(val)
+        _dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(cval), ctypes.sizeof(cval))
+    except Exception:
+        pass
+
+
+def _set_window_app_identity(hwnd: int) -> None:
+    """Set Windows taskbar Jump List identity (AppUserModelID, display name, icon, relaunch command)
+    so right-clicking the taskbar button shows the app's name & icon instead of Microsoft Edge."""
+    if sys.platform != "win32" or not hwnd:
+        return
+
+    class _GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", wintypes.DWORD),
+            ("Data2", wintypes.WORD),
+            ("Data3", wintypes.WORD),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
+
+    class _PROPERTYKEY(ctypes.Structure):
+        _fields_ = [("fmtid", _GUID), ("pid", wintypes.DWORD)]
+
+    class _PROPVARIANT(ctypes.Structure):
+        _fields_ = [
+            ("vt", wintypes.WORD),
+            ("wReserved1", wintypes.WORD),
+            ("wReserved2", wintypes.WORD),
+            ("wReserved3", wintypes.WORD),
+            ("pwszVal", wintypes.LPWSTR),
+            ("_pad", ctypes.c_void_p),
+        ]
+
+    def _make_pkey(pid: int) -> _PROPERTYKEY:
+        # PKEY_AppUserModel_* FMTID: {9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}
+        g = _GUID(0x9F4C2855, 0x9F79, 0x4B39, (ctypes.c_ubyte * 8)(0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3))
+        return _PROPERTYKEY(g, pid)
+
+    try:
+        iid_ps = _GUID(0x886D8EEB, 0x8CF2, 0x4446, (ctypes.c_ubyte * 8)(0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99))
+        shell32 = ctypes.windll.shell32
+        shell32.SHGetPropertyStoreForWindow.argtypes = [wintypes.HWND, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)]
+        shell32.SHGetPropertyStoreForWindow.restype = ctypes.c_long
+
+        pstore = ctypes.c_void_p()
+        hr = shell32.SHGetPropertyStoreForWindow(hwnd, ctypes.byref(iid_ps), ctypes.byref(pstore))
+        if hr != 0 or not pstore.value:
+            return
+
+        vtable = ctypes.cast(pstore, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        # IPropertyStore: 0=QI, 1=AddRef, 2=Release, 3=GetCount, 4=GetAt, 5=GetValue, 6=SetValue, 7=Commit
+        set_value_fn = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(_PROPERTYKEY), ctypes.POINTER(_PROPVARIANT))(vtable[6])
+        commit_fn = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(vtable[7])
+        release_fn = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vtable[2])
+
+        def _set_str(pid: int, text: str) -> None:
+            pk = _make_pkey(pid)
+            pv = _PROPVARIANT()
+            pv.vt = 31  # VT_LPWSTR
+            pv.pwszVal = text
+            set_value_fn(pstore, ctypes.byref(pk), ctypes.byref(pv))
+
+        pyw = ROOT_DIR / ".venv" / "Scripts" / "pythonw.exe"
+        py_cmd = str(pyw) if pyw.exists() else sys.executable
+        _set_str(5, "BingRewards.TienTieuVat.App")                           # PKEY_AppUserModel_ID
+        _set_str(4, "Công cụ kiếm tiền tiêu vặt")                            # PKEY_AppUserModel_RelaunchDisplayNameResource
+        _set_str(2, f'"{py_cmd}" "{ROOT_DIR / "app_web_server.py"}"')        # PKEY_AppUserModel_RelaunchCommand
+        if APP_ICON_ICO.exists():
+            _set_str(3, str(APP_ICON_ICO))                                   # PKEY_AppUserModel_RelaunchIconResource
+        commit_fn(pstore)
+        release_fn(pstore)
+    except Exception:
+        pass
+
+
+def _query_taskbar_icon_center_x() -> int:
+    """Locate the real taskbar button center X via UIAutomation (falls back to 63.9% of screen width)."""
+    screen_w = _user32.GetSystemMetrics(0)
+    fallback = round(screen_w * 0.639)
+    try:
+        ps = (
+            'Add-Type -AssemblyName UIAutomationClient; '
+            '$r=[System.Windows.Automation.AutomationElement]::RootElement; '
+            '$tb=$r.FindFirst([System.Windows.Automation.TreeScope]::Children, '
+            '(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty,"Shell_TrayWnd"))); '
+            'if($tb){ '
+            '$bs=$tb.FindAll([System.Windows.Automation.TreeScope]::Descendants, '
+            '(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button))); '
+            'foreach($b in $bs){ $n=$b.Current.Name; '
+            'if($n -like "*Công cụ*" -or $n -like "*kiếm tiền*" -or $n -like "*Microsoft Edge - *running*"){ '
+            '$rc=$b.Current.BoundingRectangle; [math]::Round($rc.Left+$rc.Width/2); break } } }'
+        )
+        out = subprocess.check_output(
+            ["powershell", "-NoProfile", "-Command", ps],
+            creationflags=_no_window_flags(),
+            timeout=3,
+        ).decode("utf-8", errors="ignore").strip().splitlines()
+        if out:
+            val = int(out[-1].strip())
+            if 50 < val < screen_w - 50:
+                return val
+    except Exception:
+        pass
+    return fallback
+
+
+def _get_saved_ui_lang() -> str:
+    f = DATA_DIR / "ui_lang.txt"
+    if f.exists():
+        val = f.read_text(encoding="utf-8").strip()
+        if val:
+            return val
+    return "vi"
+
+
+def _apply_edge_translate_prefs(lang_code: str) -> None:
+    """Configure Edge UI profile Preferences so built-in auto-translate translates the app to lang_code."""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    (DATA_DIR / "ui_lang.txt").write_text(lang_code, encoding="utf-8")
+    prefs_path = UI_PROFILE_DIR / "Default" / "Preferences"
+    prefs_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        prefs = json.loads(prefs_path.read_text(encoding="utf-8")) if prefs_path.exists() else {}
+    except Exception:
+        prefs = {}
+    prefs["translate"] = {"enabled": True}
+    prefs["translate_site_blocklist"] = []
+    prefs["translate_site_blacklist_with_time"] = {}
+    prefs["translate_last_denied_time_for_language"] = {}
+    prefs["translate_recent_target"] = lang_code
+    allow = prefs.get("translate_allowlists")
+    if not isinstance(allow, dict):
+        allow = {}
+    if lang_code == "vi":
+        allow.pop("vi", None)
+    else:
+        allow["vi"] = lang_code
+    prefs["translate_allowlists"] = allow
+    try:
+        prefs_path.write_text(json.dumps(prefs, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def _apply_frameless_style_async() -> None:
+    """Apply matching cartoon pastel Windows 11 DWM chrome, taskbar app identity, and cache taskbar icon X."""
     if sys.platform != "win32":
         return
 
     def _worker() -> None:
-        for _ in range(40):
+        for _ in range(80):
             hwnd = _find_ui_hwnd()
             if hwnd:
-                style = _user32.GetWindowLongW(hwnd, _GWL_STYLE)
-                new_style = style & ~_WS_CAPTION
-                _user32.SetWindowLongW(hwnd, _GWL_STYLE, new_style)
-                pref = ctypes.c_int(_DWMWCP_ROUND)
-                try:
-                    _dwmapi.DwmSetWindowAttribute(
-                        hwnd,
-                        _DWMWA_WINDOW_CORNER_PREFERENCE,
-                        ctypes.byref(pref),
-                        ctypes.sizeof(pref),
-                    )
-                except Exception:
-                    pass
-                _user32.SetWindowPos(
-                    hwnd,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOZORDER | _SWP_FRAMECHANGED,
-                )
+                _set_dwm_int(hwnd, _DWMWA_USE_IMMERSIVE_DARK_MODE, 0)
+                _set_dwm_int(hwnd, _DWMWA_WINDOW_CORNER_PREFERENCE, _DWMWCP_ROUND)
+                _set_dwm_int(hwnd, _DWMWA_CAPTION_COLOR, 0x00FFF6DF)  # BGR #DFF6FF
+                _set_dwm_int(hwnd, _DWMWA_TEXT_COLOR, 0x00422D2B)     # BGR #2B2D42
+                _set_dwm_int(hwnd, _DWMWA_BORDER_COLOR, 0x00422D2B)   # BGR #2B2D42
+                _set_window_app_identity(hwnd)
+                time.sleep(0.5)
+                STATE._taskbar_cx = _query_taskbar_icon_center_x()
                 return
             time.sleep(0.15)
 
     threading.Thread(target=_worker, daemon=True).start()
 
 
-def _win_action(action: str) -> bool:
+def _play_genie_minimize(hwnd: int) -> None:
+    """True macOS Genie funnel warp rendered on a layered overlay window using GDI StretchBlt strips.
+    Uses explicit 64-bit ctypes signatures, disables DWM's conflicting minimize transition while
+    minimizing the real window so no ghost window appears behind the funnel, and warps smoothly
+    down into the taskbar."""
+    import math
+
+    # Explicit 64-bit-safe ctypes signatures
+    _user32.GetDC.argtypes = [wintypes.HWND]
+    _user32.GetDC.restype = wintypes.HDC
+    _user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    _user32.CreateWindowExW.argtypes = [
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+    ]
+    _user32.CreateWindowExW.restype = wintypes.HWND
+    _user32.DestroyWindow.argtypes = [wintypes.HWND]
+    _user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    _user32.UpdateWindow.argtypes = [wintypes.HWND]
+    _user32.SetLayeredWindowAttributes.argtypes = [wintypes.HWND, wintypes.COLORREF, wintypes.BYTE, wintypes.DWORD]
+    _user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+    _user32.FillRect.argtypes = [wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.HBRUSH]
+
+    _gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    _gdi32.CreateCompatibleDC.restype = wintypes.HDC
+    _gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+    _gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+    _gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+    _gdi32.SelectObject.restype = wintypes.HGDIOBJ
+    _gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    _gdi32.DeleteDC.argtypes = [wintypes.HDC]
+    _gdi32.CreateSolidBrush.argtypes = [wintypes.COLORREF]
+    _gdi32.CreateSolidBrush.restype = wintypes.HBRUSH
+    _gdi32.SetStretchBltMode.argtypes = [wintypes.HDC, ctypes.c_int]
+    _gdi32.SetBrushOrgEx.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    _gdi32.StretchBlt.argtypes = [
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.DWORD,
+    ]
+    _gdi32.BitBlt.argtypes = [
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+    ]
+
+    orig_rect = wintypes.RECT()
+    if not _user32.GetWindowRect(hwnd, ctypes.byref(orig_rect)):
+        _user32.ShowWindow(hwnd, _SW_MINIMIZE)
+        return
+    ol, ot, or_, ob = orig_rect.left, orig_rect.top, orig_rect.right, orig_rect.bottom
+    w = or_ - ol
+    h = ob - ot
+    if w < 80 or h < 80:
+        _user32.ShowWindow(hwnd, _SW_MINIMIZE)
+        return
+
+    screen_w = _user32.GetSystemMetrics(0)
+    screen_h = _user32.GetSystemMetrics(1)
+
+    # Target point on taskbar: aim diagonally right into the exact cached taskbar icon center X
+    dock_w = max(44, round(w * 0.08))
+    cached_cx = getattr(STATE, "_taskbar_cx", 0)
+    if not cached_cx:
+        cached_cx = round(screen_w * 0.639)
+    dock_cx = max(dock_w, min(screen_w - dock_w, cached_cx))
+    # Stop right at the top of the taskbar if visible
+    tb = _user32.FindWindowW("Shell_TrayWnd", None)
+    dock_y = screen_h - 4
+    if tb:
+        tbr = wintypes.RECT()
+        if _user32.GetWindowRect(tb, ctypes.byref(tbr)) and tbr.top > 100:
+            dock_y = tbr.top + 8
+
+    # Overlay covers the full diagonal sweep bounding box from window to taskbar icon
+    ov_l = max(0, min(ol, round(dock_cx - dock_w)))
+    ov_t = max(0, ot)
+    ov_r = min(screen_w, max(or_, round(dock_cx + dock_w)))
+    ov_b = min(screen_h, dock_y + 4)
+    ov_w = max(1, ov_r - ov_l)
+    ov_h = max(1, ov_b - ov_t)
+
+    src_dc = None
+    src_bmp = None
+    src_old = None
+    back_dc = None
+    back_bmp = None
+    back_old = None
+    ov_hwnd = None
+    key_brush = None
+    screen_dc = None
+    disabled_dwm = False
+
+    try:
+        screen_dc = _user32.GetDC(None)
+        src_dc = _gdi32.CreateCompatibleDC(screen_dc)
+        src_bmp = _gdi32.CreateCompatibleBitmap(screen_dc, w, h)
+        src_old = _gdi32.SelectObject(src_dc, src_bmp)
+
+        # Capture crisp Chromium/Edge window image (PW_RENDERFULLCONTENT)
+        if not _user32.PrintWindow(hwnd, src_dc, _PW_RENDERFULLCONTENT):
+            _user32.ShowWindow(hwnd, _SW_MINIMIZE)
+            return
+
+        back_dc = _gdi32.CreateCompatibleDC(screen_dc)
+        back_bmp = _gdi32.CreateCompatibleBitmap(screen_dc, ov_w, ov_h)
+        back_old = _gdi32.SelectObject(back_dc, back_bmp)
+        _gdi32.SetStretchBltMode(back_dc, _HALFTONE)
+        _gdi32.SetBrushOrgEx(back_dc, 0, 0, None)
+
+        # Magic magenta colorkey (0x00FF00FF in COLORREF BGR) for crisp transparent curved edges
+        colorkey = 0x00FF00FF
+        key_brush = _gdi32.CreateSolidBrush(colorkey)
+        fill_rc = wintypes.RECT(0, 0, ov_w, ov_h)
+
+        # Create borderless transparent click-through layered overlay window EXACTLY over the app window
+        ov_hwnd = _user32.CreateWindowExW(
+            _WS_EX_LAYERED | _WS_EX_TRANSPARENT | _WS_EX_TOPMOST | _WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE,
+            "STATIC",
+            "",
+            _WS_POPUP,
+            ov_l,
+            ov_t,
+            ov_w,
+            ov_h,
+            None,
+            None,
+            None,
+            None,
+        )
+        if not ov_hwnd:
+            _user32.ShowWindow(hwnd, _SW_MINIMIZE)
+            return
+
+        _user32.SetLayeredWindowAttributes(ov_hwnd, colorkey, 255, _LWA_COLORKEY | _LWA_ALPHA)
+
+        rel_l = float(ol - ov_l)
+        rel_r = float(or_ - ov_l)
+        rel_t = float(ot - ov_t)
+        rel_dock_l = float(dock_cx - dock_w * 0.5 - ov_l)
+        rel_dock_r = float(dock_cx + dock_w * 0.5 - ov_l)
+        rel_dock_y = float(dock_y - ov_t)
+        strip_h = 2
+
+        def _smootherstep(x: float) -> float:
+            if x <= 0.0:
+                return 0.0
+            if x >= 1.0:
+                return 1.0
+            return x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+
+        def _render_frame(progress: float) -> None:
+            _user32.FillRect(back_dc, ctypes.byref(fill_rc), key_brush)
+
+            p = max(0.0, min(1.0, progress))
+            slide_p = max(0.0, (p - 0.14) / 0.86)
+            slide_e = _smootherstep(slide_p)
+
+            top_y = rel_t + (rel_dock_y - rel_t) * slide_e
+            bot_p = min(1.0, p / 0.50)
+            bot_e = 1.0 - (1.0 - bot_p) ** 3
+            bot_y = (rel_t + h) + (rel_dock_y - (rel_t + h)) * bot_e
+
+            cur_span_y = bot_y - top_y
+            if cur_span_y < 2.0:
+                return
+
+            pinch_p = min(1.0, p / 0.66)
+            pinch_global = 0.5 - 0.5 * math.cos(pinch_p * math.pi)
+
+            sy = 0
+            while sy < h:
+                sh = strip_h if sy + strip_h <= h else h - sy
+                t0 = sy / h
+                t1 = (sy + sh) / h
+
+                dy0 = top_y + cur_span_y * t0
+                dy1 = top_y + cur_span_y * t1
+                dh = max(1, round(dy1) - round(dy0))
+                if dy0 >= ov_h:
+                    break
+
+                s_curve = 0.5 - 0.5 * math.cos(t0 * math.pi)
+                row_pinch = pinch_global * (0.30 + 0.70 * s_curve) + slide_e * 0.70
+                row_e = _smootherstep(row_pinch)
+
+                dx_l = rel_l + (rel_dock_l - rel_l) * row_e
+                dx_r = rel_r + (rel_dock_r - rel_r) * row_e
+                dw = max(2, round(dx_r - dx_l))
+
+                _gdi32.StretchBlt(back_dc, round(dx_l), round(dy0), dw, dh, src_dc, 0, sy, w, sh, _SRCCOPY)
+                sy += strip_h
+
+            alpha = 255 if p < 0.78 else max(0, round(255 * (1.0 - (p - 0.78) / 0.22)))
+            _user32.SetLayeredWindowAttributes(ov_hwnd, colorkey, alpha, _LWA_COLORKEY | _LWA_ALPHA)
+
+            ov_dc = _user32.GetDC(ov_hwnd)
+            if ov_dc:
+                _gdi32.BitBlt(ov_dc, 0, 0, ov_w, ov_h, back_dc, 0, 0, _SRCCOPY)
+                _user32.ReleaseDC(ov_hwnd, ov_dc)
+
+        # Draw exact unwarped frame FIRST, then instantly minimize real window with DWM transition disabled
+        _render_frame(0.0)
+        _user32.ShowWindow(ov_hwnd, _SW_SHOWNA)
+        _user32.UpdateWindow(ov_hwnd)
+
+        _set_dwm_int(hwnd, _DWMWA_TRANSITIONS_FORCEDISABLED, 1)
+        disabled_dwm = True
+        _user32.ShowWindow(hwnd, _SW_MINIMIZE)
+
+        dur = 0.42
+        t0 = time.perf_counter()
+        while True:
+            p = (time.perf_counter() - t0) / dur
+            if p >= 1.0:
+                break
+            _render_frame(p)
+            time.sleep(0.012)
+    except Exception:
+        _user32.ShowWindow(hwnd, _SW_MINIMIZE)
+    finally:
+        if disabled_dwm:
+            _set_dwm_int(hwnd, _DWMWA_TRANSITIONS_FORCEDISABLED, 0)
+        if ov_hwnd:
+            _user32.DestroyWindow(ov_hwnd)
+        if key_brush:
+            _gdi32.DeleteObject(key_brush)
+        if back_dc:
+            if back_old:
+                _gdi32.SelectObject(back_dc, back_old)
+            if back_bmp:
+                _gdi32.DeleteObject(back_bmp)
+            _gdi32.DeleteDC(back_dc)
+        if src_dc:
+            if src_old:
+                _gdi32.SelectObject(src_dc, src_old)
+            if src_bmp:
+                _gdi32.DeleteObject(src_bmp)
+            _gdi32.DeleteDC(src_dc)
+        if screen_dc:
+            _user32.ReleaseDC(None, screen_dc)
+
+
+def _win_action(action: str, payload: Optional[dict[str, Any]] = None) -> bool:
     if sys.platform != "win32":
         return False
     hwnd = _find_ui_hwnd()
     if not hwnd:
         return False
-    if action == "drag":
-        _user32.ReleaseCapture()
-        _user32.SendMessageW(hwnd, _WM_NCLBUTTONDOWN, _HTCAPTION, 0)
+    if action == "drag_start":
+        rect = wintypes.RECT()
+        if not _user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return False
+        STATE._drag_win_x = rect.left
+        STATE._drag_win_y = rect.top
+        return True
+    if action == "drag_move" and payload:
+        dx = int(payload.get("dx", 0))
+        dy = int(payload.get("dy", 0))
+        nx = getattr(STATE, "_drag_win_x", 0) + dx
+        ny = getattr(STATE, "_drag_win_y", 0) + dy
+        _user32.SetWindowPos(hwnd, 0, nx, ny, 0, 0, _SWP_NOSIZE | _SWP_NOZORDER | _SWP_NOACTIVATE)
         return True
     if action == "minimize":
-        _user32.ShowWindow(hwnd, _SW_MINIMIZE)
+        if getattr(STATE, "_minimizing", False) or _user32.IsIconic(hwnd):
+            return True
+        STATE._minimizing = True
+
+        def _runner() -> None:
+            try:
+                _play_genie_minimize(hwnd)
+            finally:
+                STATE._minimizing = False
+
+        threading.Thread(target=_runner, daemon=True).start()
         return True
     if action == "maximize":
         if _user32.IsZoomed(hwnd):
@@ -489,7 +909,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='30' height='30' viewBox='0 0 30 30'%3E%3Cpath d='M5 4 L22 14 L14.2 16.2 L11.5 24 Z' fill='%23ffd166' stroke='%232b2d42' stroke-width='2.6' stroke-linejoin='round' stroke-linecap='round'/%3E%3Ccircle cx='20' cy='22' r='3.2' fill='%2306d6a0' stroke='%232b2d42' stroke-width='1.8'/%3E%3C/svg%3E") 5 4, auto;
   }
 
-  button, a, label, .switch, .slider, .step-btn, .log-toggle, .tl-btn, input[type="checkbox"] {
+  button, button *, a, a *, label, label *, .row, .row *, .switch, .switch *, .slider, .step-btn, .stepper, .stepper *, .log-toggle, .log-toggle *, .tl-btn, input[type="checkbox"] {
     cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpath d='M13 4 C13 2.5 16.5 2.5 16.5 4 L16.5 12.5 L18.5 12.5 C20 12.5 21 13.5 21 14.8 L22.5 14.8 C24 14.8 25 15.8 25 17.2 L25 21.5 C25 25.2 22.2 27.5 18.2 27.5 L13.8 27.5 C10.8 27.5 8.8 25.5 7.4 22.8 L5.2 18.4 C4.4 16.8 6.4 15.1 7.9 16.1 L11 18.2 L11 4 C11 2.5 13 2.5 13 4 Z' fill='%23ffffff' stroke='%232b2d42' stroke-width='2.4' stroke-linejoin='round' stroke-linecap='round'/%3E%3Crect x='10.5' y='24.5' width='12' height='4.5' rx='2.2' fill='%23ffd166' stroke='%232b2d42' stroke-width='2.2'/%3E%3Ccircle cx='14.7' cy='6.2' r='1.3' fill='%2306d6a0'/%3E%3C/svg%3E") 13 4, pointer !important;
   }
 
@@ -548,6 +968,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .mac-title img { width: 18px; height: 18px; border-radius: 5px; }
   .mac-spacer { width: 58px; }
 
+  html, body {
+    scrollbar-width: none;
+  }
+  body::-webkit-scrollbar {
+    display: none;
+  }
   body {
     font-family: "Segoe UI Variable Display", "Segoe UI Rounded", "Segoe UI", system-ui, sans-serif;
     background: linear-gradient(155deg, var(--bg-sky) 0%, var(--bg-cream) 52%, var(--bg-mint) 100%);
@@ -610,6 +1036,22 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   @keyframes popIn {
     to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  /* macOS Genie-style minimize & restore animation */
+  body.genie-min .shell {
+    transform-origin: 50% 100%;
+    transition: transform 0.25s cubic-bezier(0.36, 0, 0.72, 0.12), opacity 0.22s ease;
+    transform: perspective(900px) rotateX(18deg) translateY(36px) scale(0.72, 0.62);
+    opacity: 0.25;
+  }
+  body.genie-restore .shell {
+    transform-origin: 50% 100%;
+    animation: genieRestore 0.34s var(--bounce) forwards;
+  }
+  @keyframes genieRestore {
+    0% { opacity: 0.35; transform: perspective(900px) rotateX(14deg) translateY(28px) scale(0.84, 0.78); }
+    100% { opacity: 1; transform: perspective(900px) rotateX(0deg) translateY(0) scale(1, 1); }
   }
 
   /* Bouncy sliding highlight pill */
@@ -783,7 +1225,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
     transition: transform 0.16s var(--bounce), opacity 0.2s;
   }
   button.row:active { transform: translateY(2px) scale(0.985); }
-  button.row:disabled { opacity: 0.42; cursor: default; transform: none; }
+  button.row:disabled { opacity: 0.42; transform: none; }
+  button.row:disabled, button.row:disabled * {
+    cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='30' height='30' viewBox='0 0 30 30'%3E%3Cpath d='M5 4 L22 14 L14.2 16.2 L11.5 24 Z' fill='%23ffd166' stroke='%232b2d42' stroke-width='2.6' stroke-linejoin='round' stroke-linecap='round'/%3E%3Ccircle cx='20' cy='22' r='3.2' fill='%2306d6a0' stroke='%232b2d42' stroke-width='1.8'/%3E%3C/svg%3E") 5 4, default !important;
+  }
 
   .row-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 
@@ -1102,6 +1547,35 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       <div class="divider"></div>
 
+      <div class="row" data-pill="1">
+        <div class="row-left">
+          <span class="icon-badge sky">🌐</span>
+          <div>
+            <div class="row-title">Ngôn ngữ giao diện</div>
+            <div class="row-desc">Hỗ trợ 15 ngôn ngữ phổ biến</div>
+          </div>
+        </div>
+        <select id="langSelect" style="border:2px solid #2b2d42;border-radius:999px;padding:4px 10px;font-weight:700;font-size:12px;color:#2b2d42;background:#fff8e7;box-shadow:0 2px 0 #2b2d42;outline:none;">
+          <option value="vi">Tiếng Việt</option>
+          <option value="en">English</option>
+          <option value="th">ภาษาไทย</option>
+          <option value="zh-CN">中文 (简体)</option>
+          <option value="hi">हिन्दी</option>
+          <option value="es">Español</option>
+          <option value="fr">Français</option>
+          <option value="ar">العربية</option>
+          <option value="pt">Português</option>
+          <option value="ru">Русский</option>
+          <option value="ja">日本語</option>
+          <option value="ko">한국어</option>
+          <option value="de">Deutsch</option>
+          <option value="id">Bahasa Indonesia</option>
+          <option value="it">Italiano</option>
+        </select>
+      </div>
+
+      <div class="divider"></div>
+
       <button id="btnClean" class="row" data-pill="1">
         <div class="row-left">
           <span class="icon-badge sun">🧹</span>
@@ -1281,6 +1755,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       box.textContent = logs.join('\n');
       box.scrollTop = box.scrollHeight;
     }
+    if (typeof applyLang === 'function' && currentLang !== 'vi') applyLang(currentLang);
   }
 
   async function refresh() {
@@ -1307,17 +1782,517 @@ HTML_PAGE = r"""<!DOCTYPE html>
   $('btnStop').addEventListener('click', async () => { showToast((await post('/api/stop')).message || 'Đã dừng'); refresh(); });
   $('btnLogin').addEventListener('click', async () => { showToast((await post('/api/login')).message || 'Đang mở đăng nhập'); });
   $('btnTray').addEventListener('click', async () => { showToast((await post('/api/tray')).message || 'Đã bật khay hệ thống'); refresh(); });
+  // Built-in instant multi-language translator (works on 127.0.0.1 where Edge blocks auto-translate)
+  const I18N_MAP = {
+    en: {
+      "Công cụ kiếm tiền tiêu vặt": "Pocket Money Rewards",
+      "Sẵn sàng": "Ready",
+      "Đang cày điểm…": "Earning points…",
+      "MAX điểm hôm nay! 🎉": "MAX points today! 🎉",
+      "ĐIỀU KHIỂN NHANH": "QUICK CONTROLS",
+      "Bắt đầu kiếm điểm ngay": "Start Earning Now",
+      "Tự chạy lặp tới khi đạt MAX PC & Mobile": "Auto-loop until PC & Mobile are MAXed",
+      "Chạy ›": "Run ›",
+      "Dừng lượt đang chạy": "Stop Current Run",
+      "Ngắt an toàn tiến trình hiện tại": "Safely stop active session",
+      "Đang nghỉ": "Idle",
+      "Dừng ›": "Stop ›",
+      "Đăng nhập tài khoản Microsoft": "Sign In to Microsoft",
+      "Đã có hồ sơ đăng nhập sẵn": "Login profile ready",
+      "Chưa đăng nhập — bấm để đăng nhập": "Not signed in — click to sign in",
+      "Mở ›": "Open ›",
+      "Icon khay hệ thống": "System Tray Icon",
+      "Hiện bảng nổi nhỏ ở góc phải Taskbar": "Show floating tray widget on Taskbar",
+      "Đang bật": "Active",
+      "Bật ›": "Enable ›",
+      "TÙY CHỌN": "OPTIONS",
+      "Tìm kiếm PC": "PC Search",
+      "Tối đa 90 điểm / ngày": "Up to 90 pts / day",
+      "Tìm kiếm Mobile": "Mobile Search",
+      "Tối đa 60 điểm / ngày": "Up to 60 pts / day",
+      "App Microsoft Rewards Desktop": "Microsoft Rewards Desktop App",
+      "Tự bỏ qua nếu máy chưa cài app": "Auto-skip if app is not installed",
+      "Duyệt Edge 30 phút": "Edge Browsing (30 min)",
+      "Chỉ bật nếu tài khoản có mục này": "Enable only if available on account",
+      "Tự chạy sau khi mở máy 5 phút": "Auto-run 5 min after startup",
+      "Không cần thao task hàng ngày": "No daily manual action needed",
+      "Không cần thao tác hàng ngày": "No daily manual action needed",
+      "Hiện trình duyệt khi chạy": "Show Browser While Running",
+      "Dùng khi muốn xem bot thao tác": "Watch automation steps live",
+      "Thời gian nghỉ Cooldown": "Cooldown Interval",
+      "Số phút chờ khi bị giới hạn": "Wait minutes when rate-limited",
+      "Ngôn ngữ giao diện": "Interface Language",
+      "Hỗ trợ 15 ngôn ngữ phổ biến": "15 popular languages",
+      "Dọn rác & nhẹ máy": "Clean Cache & Optimize",
+      "Xóa cache tạm & log cũ (> 60 ngày)": "Remove temp cache & logs (> 60 days)",
+      "Dọn ›": "Clean ›",
+      "Nhật ký hoạt động": "Activity Log",
+      "App chờ": "App pending",
+      "App ✓": "App ✓",
+    },
+    ja: {
+      "Công cụ kiếm tiền tiêu vặt": "お小遣いリワードツール",
+      "Sẵn sàng": "準備完了",
+      "Đang cày điểm…": "ポイント獲得中…",
+      "MAX điểm hôm nay! 🎉": "本日MAX達成! 🎉",
+      "ĐIỀU KHIỂN NHANH": "クイック操作",
+      "Bắt đầu kiếm điểm ngay": "今すぐポイント獲得",
+      "Tự chạy lặp tới khi đạt MAX PC & Mobile": "PCとモバイルがMAXになるまで自動実行",
+      "Chạy ›": "実行 ›",
+      "Dừng lượt đang chạy": "実行中のタスクを停止",
+      "Ngắt an toàn tiến trình hiện tại": "現在のセッションを安全に停止",
+      "Đang nghỉ": "待機中",
+      "Dừng ›": "停止 ›",
+      "Đăng nhập tài khoản Microsoft": "Microsoftにサインイン",
+      "Đã có hồ sơ đăng nhập sẵn": "ログイン済みプロファイルあり",
+      "Mở ›": "開く ›",
+      "Icon khay hệ thống": "システムトレイアイコン",
+      "Hiện bảng nổi nhỏ ở góc phải Taskbar": "タスクバー右側にミニパネルを表示",
+      "Đang bật": "有効",
+      "Bật ›": "有効化 ›",
+      "TÙY CHỌN": "オプション",
+      "Tìm kiếm PC": "PC検索",
+      "Tối đa 90 điểm / ngày": "1日最大90ポイント",
+      "Tìm kiếm Mobile": "モバイル検索",
+      "Tối đa 60 điểm / ngày": "1日最大60ポイント",
+      "App Microsoft Rewards Desktop": "Rewardsデスクトップアプリ",
+      "Tự bỏ qua nếu máy chưa cài app": "未インストール時は自動スキップ",
+      "Duyệt Edge 30 phút": "Edge閲覧 (30分)",
+      "Chỉ bật nếu tài khoản có mục này": "対象アカウントのみ有効化",
+      "Tự chạy sau khi mở máy 5 phút": "起動5分後に自動実行",
+      "Không cần thao tác hàng ngày": "毎日の手動操作は不要",
+      "Hiện trình duyệt khi chạy": "実行時にブラウザを表示",
+      "Dùng khi muốn xem bot thao tác": "動作をリアルタイムで確認",
+      "Thời gian nghỉ Cooldown": "クールダウン時間",
+      "Số phút chờ khi bị giới hạn": "制限時の待機時間(分)",
+      "Ngôn ngữ giao diện": "表示言語",
+      "Hỗ trợ 15 ngôn ngữ phổ biến": "人気15言語に対応",
+      "Dọn rác & nhẹ máy": "キャッシュ清掃・最適化",
+      "Xóa cache tạm & log cũ (> 60 ngày)": "一時キャッシュと古いログを削除",
+      "Dọn ›": "清掃 ›",
+      "Nhật ký hoạt động": "アクティビティログ",
+      "App chờ": "アプリ待機",
+    },
+    ko: {
+      "Công cụ kiếm tiền tiêu vặt": "용돈 리워드 도구",
+      "Sẵn sàng": "준비됨",
+      "Đang cày điểm…": "포인트 적립 중…",
+      "MAX điểm hôm nay! 🎉": "오늘 MAX 달성! 🎉",
+      "ĐIỀU KHIỂN NHANH": "빠른 제어",
+      "Bắt đầu kiếm điểm ngay": "지금 적립 시작",
+      "Tự chạy lặp tới khi đạt MAX PC & Mobile": "PC/모바일 MAX까지 자동 반복",
+      "Chạy ›": "실행 ›",
+      "Dừng lượt đang chạy": "현재 실행 중지",
+      "Ngắt an toàn tiến trình hiện tại": "진행 중인 작업 안전 종료",
+      "Đang nghỉ": "대기 중",
+      "Dừng ›": "중지 ›",
+      "Đăng nhập tài khoản Microsoft": "Microsoft 계정 로그인",
+      "Đã có hồ sơ đăng nhập sẵn": "로그인 프로필 준비됨",
+      "Mở ›": "열기 ›",
+      "Icon khay hệ thống": "시스템 트레이 아이콘",
+      "Hiện bảng nổi nhỏ ở góc phải Taskbar": "작업 표시줄 우측 미니 위젯 표시",
+      "Đang bật": "켜짐",
+      "Bật ›": "켜기 ›",
+      "TÙY CHỌN": "옵션",
+      "Tìm kiếm PC": "PC 검색",
+      "Tối đa 90 điểm / ngày": "하루 최대 90포인트",
+      "Tìm kiếm Mobile": "모바일 검색",
+      "Tối đa 60 điểm / ngày": "하루 최대 60포인트",
+      "App Microsoft Rewards Desktop": "Rewards 데스크톱 앱",
+      "Tự bỏ qua nếu máy chưa cài app": "미설치 시 자동 건너뛰기",
+      "Duyệt Edge 30 phút": "Edge 탐색 (30분)",
+      "Chỉ bật nếu tài khoản có mục này": "해당 계정에만 활성화",
+      "Tự chạy sau khi mở máy 5 phút": "부팅 5분 후 자동 실행",
+      "Không cần thao tác hàng ngày": "매일 수동 실행 불필요",
+      "Hiện trình duyệt khi chạy": "실행 시 브라우저 표시",
+      "Dùng khi muốn xem bot thao tác": "작업 과정 실시간 보기",
+      "Thời gian nghỉ Cooldown": "쿨다운 대기 시간",
+      "Số phút chờ khi bị giới hạn": "제한 시 대기(분)",
+      "Ngôn ngữ giao diện": "언어 설정",
+      "Hỗ trợ 15 ngôn ngữ phổ biến": "인기 15개 언어 지원",
+      "Dọn rác & nhẹ máy": "캐시 정리 및 최적화",
+      "Xóa cache tạm & log cũ (> 60 ngày)": "임시 캐시 및 오래된 로그 삭제",
+      "Dọn ›": "정리 ›",
+      "Nhật ký hoạt động": "활동 로그",
+      "App chờ": "앱 대기",
+    },
+    "zh-CN": {
+      "Công cụ kiếm tiền tiêu vặt": "零花钱积分工具",
+      "Sẵn sàng": "已就绪",
+      "Đang cày điểm…": "正在刷积分…",
+      "MAX điểm hôm nay! 🎉": "今日已达MAX! 🎉",
+      "ĐIỀU KHIỂN NHANH": "快捷控制",
+      "Bắt đầu kiếm điểm ngay": "立即开始赚积分",
+      "Tự chạy lặp tới khi đạt MAX PC & Mobile": "自动循环直至PC与移动端达到上限",
+      "Chạy ›": "运行 ›",
+      "Dừng lượt đang chạy": "停止当前任务",
+      "Ngắt an toàn tiến trình hiện tại": "安全中止当前会话",
+      "Đang nghỉ": "空闲中",
+      "Dừng ›": "停止 ›",
+      "Đăng nhập tài khoản Microsoft": "登录 Microsoft 账号",
+      "Đã có hồ sơ đăng nhập sẵn": "已保存登录配置",
+      "Mở ›": "打开 ›",
+      "Icon khay hệ thống": "系统托盘图标",
+      "Hiện bảng nổi nhỏ ở góc phải Taskbar": "在任务栏右侧显示悬浮面板",
+      "Đang bật": "已启用",
+      "Bật ›": "启用 ›",
+      "TÙY CHỌN": "选项",
+      "Tìm kiếm PC": "PC 搜索",
+      "Tối đa 90 điểm / ngày": "每日最高 90 积分",
+      "Tìm kiếm Mobile": "移动端搜索",
+      "Tối đa 60 điểm / ngày": "每日最高 60 积分",
+      "App Microsoft Rewards Desktop": "Rewards 桌面应用",
+      "Tự bỏ qua nếu máy chưa cài app": "未安装时自动跳过",
+      "Duyệt Edge 30 phút": "Edge 浏览 (30分钟)",
+      "Chỉ bật nếu tài khoản có mục này": "仅在账号有此项时开启",
+      "Tự chạy sau khi mở máy 5 phút": "开机 5 分钟后自动运行",
+      "Không cần thao tác hàng ngày": "无需每日手动操作",
+      "Hiện trình duyệt khi chạy": "运行时显示浏览器",
+      "Dùng khi muốn xem bot thao tác": "实时查看自动化过程",
+      "Thời gian nghỉ Cooldown": "冷却等待时间",
+      "Số phút chờ khi bị giới hạn": "受限时等待分钟数",
+      "Ngôn ngữ giao diện": "界面语言",
+      "Hỗ trợ 15 ngôn ngữ phổ biến": "支持 15 种常用语言",
+      "Dọn rác & nhẹ máy": "清理缓存与优化",
+      "Xóa cache tạm & log cũ (> 60 ngày)": "清理临时缓存和60天前日志",
+      "Dọn ›": "清理 ›",
+      "Nhật ký hoạt động": "运行日志",
+      "App chờ": "应用待完成",
+    },
+    fr: {
+      "Công cụ kiếm tiền tiêu vặt": "Outil Récompenses",
+      "Sẵn sàng": "Prêt",
+      "Đang cày điểm…": "Collecte en cours…",
+      "ĐIỀU KHIỂN NHANH": "CONTRÔLES RAPIDES",
+      "Bắt đầu kiếm điểm ngay": "Démarrer la collecte",
+      "Dừng lượt đang chạy": "Arrêter la session",
+      "Đăng nhập tài khoản Microsoft": "Connexion Microsoft",
+      "Icon khay hệ thống": "Icône barre des tâches",
+      "TÙY CHỌN": "OPTIONS",
+      "Tìm kiếm PC": "Recherche PC",
+      "Tìm kiếm Mobile": "Recherche Mobile",
+      "Duyệt Edge 30 phút": "Navigation Edge (30 min)",
+      "Tự chạy sau khi mở máy 5 phút": "Lancement auto (5 min après démarrage)",
+      "Hiện trình duyệt khi chạy": "Afficher le navigateur",
+      "Thời gian nghỉ Cooldown": "Temps de pause",
+      "Ngôn ngữ giao diện": "Langue de l'interface",
+      "Hỗ trợ 15 ngôn ngữ phổ biến": "15 langues populaires",
+      "Dọn rác & nhẹ máy": "Nettoyer le cache",
+      "Nhật ký hoạt động": "Journal d'activité",
+    },
+    es: {
+      "Công cụ kiếm tiền tiêu vặt": "Herramienta de Recompensas",
+      "Sẵn sàng": "Listo",
+      "Đang cày điểm…": "Sumando puntos…",
+      "ĐIỀU KHIỂN NHANH": "CONTROLES RÁPIDOS",
+      "Bắt đầu kiếm điểm ngay": "Iniciar ahora",
+      "Dừng lượt đang chạy": "Detener ejecución",
+      "Đăng nhập tài khoản Microsoft": "Iniciar sesión en Microsoft",
+      "Icon khay hệ thống": "Icono en bandeja del sistema",
+      "TÙY CHỌN": "OPCIONES",
+      "Tìm kiếm PC": "Búsqueda PC",
+      "Tìm kiếm Mobile": "Búsqueda Móvil",
+      "Duyệt Edge 30 phút": "Navegar en Edge (30 min)",
+      "Tự chạy sau khi mở máy 5 phút": "Inicio automático (5 min)",
+      "Hiện trình duyệt khi chạy": "Mostrar navegador",
+      "Thời gian nghỉ Cooldown": "Tiempo de espera",
+      "Ngôn ngữ giao diện": "Idioma de la interfaz",
+      "Hỗ trợ 15 ngôn ngữ phổ biến": "15 idiomas populares",
+      "Dọn rác & nhẹ máy": "Limpiar caché",
+      "Nhật ký hoạt động": "Registro de actividad",
+    },
+    de: {
+      "Công cụ kiếm tiền tiêu vặt": "Rewards-Werkzeug",
+      "Sẵn sàng": "Bereit",
+      "Đang cày điểm…": "Punkte sammeln…",
+      "MAX điểm hôm nay! 🎉": "Heute MAX erreicht! 🎉",
+      "ĐIỀU KHIỂN NHANH": "SCHNELLSTEUERUNG",
+      "Bắt đầu kiếm điểm ngay": "Jetzt starten",
+      "Dừng lượt đang chạy": "Lauf stoppen",
+      "Đăng nhập tài khoản Microsoft": "Bei Microsoft anmelden",
+      "Icon khay hệ thống": "Taskleisten-Symbol",
+      "TÙY CHỌN": "OPTIONEN",
+      "Tìm kiếm PC": "PC-Suche",
+      "Tìm kiếm Mobile": "Mobile-Suche",
+      "Duyệt Edge 30 phút": "Edge-Surfen (30 Min.)",
+      "Tự chạy sau khi mở máy 5 phút": "Autostart (5 Min. nach Start)",
+      "Hiện trình duyệt khi chạy": "Browser anzeigen",
+      "Thời gian nghỉ Cooldown": "Abkühlzeit",
+      "Ngôn ngữ giao diện": "Oberflächensprache",
+      "Hỗ trợ 15 ngôn ngữ phổ biến": "15 beliebte Sprachen",
+      "Dọn rác & nhẹ máy": "Cache bereinigen",
+      "Nhật ký hoạt động": "Aktivitätsprotokoll",
+    },
+    th: {
+      "Công cụ kiếm tiền tiêu vặt": "เครื่องมือสะสมแต้ม Rewards",
+      "Sẵn sàng": "พร้อมใช้งาน",
+      "Đang cày điểm…": "กำลังสะสมแต้ม…",
+      "MAX điểm hôm nay! 🎉": "แต้มเต็ม MAX วันนี้แล้ว! 🎉",
+      "ĐIỀU KHIỂN NHANH": "ควบคุมด่วน",
+      "Bắt đầu kiếm điểm ngay": "เริ่มสะสมแต้มเลย",
+      "Tự chạy lặp tới khi đạt MAX PC & Mobile": "วนอัตโนมัติจน PC และมือถือเต็ม MAX",
+      "Chạy ›": "เริ่ม ›",
+      "Dừng lượt đang chạy": "หยุดรอบปัจจุบัน",
+      "Ngắt an toàn tiến trình hiện tại": "หยุดการทำงานอย่างปลอดภัย",
+      "Đang nghỉ": "พักอยู่",
+      "Dừng ›": "หยุด ›",
+      "Đăng nhập tài khoản Microsoft": "ลงชื่อเข้าใช้ Microsoft",
+      "Đã có hồ sơ đăng nhập sẵn": "มีโปรไฟล์ล็อกอินแล้ว",
+      "Chưa đăng nhập — bấm để đăng nhập": "ยังไม่ล็อกอิน — กดเพื่อเข้าสู่ระบบ",
+      "Mở ›": "เปิด ›",
+      "Icon khay hệ thống": "ไอคอนถาดระบบ",
+      "Hiện bảng nổi nhỏ ở góc phải Taskbar": "แสดงแผงลอยมุมขวาล่าง Taskbar",
+      "Đang bật": "เปิดอยู่",
+      "Bật ›": "เปิด ›",
+      "TÙY CHỌN": "ตัวเลือก",
+      "Tìm kiếm PC": "ค้นหาบน PC",
+      "Tối đa 90 điểm / ngày": "สูงสุด 90 แต้ม / วัน",
+      "Tìm kiếm Mobile": "ค้นหาบนมือถือ",
+      "Tối đa 60 điểm / ngày": "สูงสุด 60 แต้ม / วัน",
+      "App Microsoft Rewards Desktop": "แอป Rewards เดสก์ท็อป",
+      "Tự bỏ qua nếu máy chưa cài app": "ข้ามอัตโนมัติหากไม่ได้ติดตั้ง",
+      "Duyệt Edge 30 phút": "ท่องเว็บ Edge (30 นาที)",
+      "Chỉ bật nếu tài khoản có mục này": "เปิดเฉพาะบัญชีที่มีภารกิจนี้",
+      "Tự chạy sau khi mở máy 5 phút": "รันอัตโนมัติหลังเปิดเครื่อง 5 นาที",
+      "Không cần thao tác hàng ngày": "ไม่ต้องกดเองทุกวัน",
+      "Hiện trình duyệt khi chạy": "แสดงเบราว์เซอร์ขณะรัน",
+      "Dùng khi muốn xem bot thao tác": "ดูการทำงานแบบเรียลไทม์",
+      "Thời gian nghỉ Cooldown": "เวลาพัก Cooldown",
+      "Số phút chờ khi bị giới hạn": "นาทีที่รอเมื่อติดจำกัด",
+      "Ngôn ngữ giao diện": "ภาษาของหน้าต่าง",
+      "Hỗ trợ 15 ngôn ngữ phổ biến": "รองรับ 15 ภาษายอดนิยม",
+      "Dọn rác & nhẹ máy": "ล้างแคชและเพิ่มความเร็ว",
+      "Xóa cache tạm & log cũ (> 60 ngày)": "ลบแคชชั่วคราวและล็อกเก่า (> 60 วัน)",
+      "Dọn ›": "ล้าง ›",
+      "Nhật ký hoạt động": "บันทึกการทำงาน",
+      "App chờ": "รอทำแอป",
+    },
+    hi: {
+      "Công cụ kiếm tiền tiêu vặt": "रिवॉर्ड्स टूल",
+      "Sẵn sàng": "तैयार",
+      "Đang cày điểm…": "अंक कमा रहे हैं…",
+      "MAX điểm hôm nay! 🎉": "आज का MAX पूरा! 🎉",
+      "ĐIỀU KHIỂN NHANH": "त्वरित नियंत्रण",
+      "Bắt đầu kiếm điểm ngay": "अभी शुरू करें",
+      "Dừng lượt đang chạy": "वर्तमान रन रोकें",
+      "Đăng nhập tài khoản Microsoft": "Microsoft साइन इन",
+      "Icon khay hệ thống": "सिस्टम ट्रे आइकन",
+      "TÙY CHỌN": "विकल्प",
+      "Tìm kiếm PC": "PC खोज",
+      "Tìm kiếm Mobile": "मोबाइल खोज",
+      "Duyệt Edge 30 phút": "Edge ब्राउज़िंग (30 मिनट)",
+      "Tự chạy sau khi mở máy 5 phút": "स्टार्टअप के 5 मिनट बाद ऑटो-रन",
+      "Hiện trình duyệt khi chạy": "ब्राउज़र दिखाएं",
+      "Thời gian nghỉ Cooldown": "कूलडाउन समय",
+      "Ngôn ngữ giao diện": "भाषा",
+      "Hỗ trợ 15 ngôn ngữ phổ biến": "15 लोकप्रिय भाषाएं",
+      "Dọn rác & nhẹ máy": "कैश साफ करें",
+      "Nhật ký hoạt động": "गतिविधि लॉग",
+    },
+    ar: {
+      "Công cụ kiếm tiền tiêu vặt": "أداة مكافآت Bing",
+      "Sẵn sàng": "جاهز",
+      "Đang cày điểm…": "جارٍ جمع النقاط…",
+      "MAX điểm hôm nay! 🎉": "اكتمل الحد الأقصى اليوم! 🎉",
+      "ĐIỀU KHIỂN NHANH": "التحكم السريع",
+      "Bắt đầu kiếm điểm ngay": "ابدأ الآن",
+      "Dừng lượt đang chạy": "إيقاف التشغيل",
+      "Đăng nhập tài khoản Microsoft": "تسجيل الدخول إلى Microsoft",
+      "Icon khay hệ thống": "أيقونة شريط المهام",
+      "TÙY CHỌN": "الخيارات",
+      "Tìm kiếm PC": "بحث الكمبيوتر",
+      "Tìm kiếm Mobile": "بحث الجوال",
+      "Duyệt Edge 30 phút": "تصفح Edge (30 دقيقة)",
+      "Tự chạy sau khi mở máy 5 phút": "تشغيل تلقائي بعد 5 دقائق",
+      "Hiện trình duyệt khi chạy": "إظهار المتصفح",
+      "Thời gian nghỉ Cooldown": "مدة التهدئة",
+      "Ngôn ngữ giao diện": "اللغة",
+      "Hỗ trợ 15 ngôn ngữ phổ biến": "يدعم 15 لغة شائعة",
+      "Dọn rác & nhẹ máy": "تنظيف الذاكرة المؤقتة",
+      "Nhật ký hoạt động": "سجل النشاط",
+    },
+    pt: {
+      "Công cụ kiếm tiền tiêu vặt": "Ferramenta de Recompensas",
+      "Sẵn sàng": "Pronto",
+      "Đang cày điểm…": "Ganhando pontos…",
+      "MAX điểm hôm nay! 🎉": "MAX de hoje atingido! 🎉",
+      "ĐIỀU KHIỂN NHANH": "CONTROLES RÁPIDOS",
+      "Bắt đầu kiếm điểm ngay": "Iniciar agora",
+      "Dừng lượt đang chạy": "Parar execução",
+      "Đăng nhập tài khoản Microsoft": "Entrar na Microsoft",
+      "Icon khay hệ thống": "Ícone na bandeja",
+      "TÙY CHỌN": "OPÇÕES",
+      "Tìm kiếm PC": "Pesquisa PC",
+      "Tìm kiếm Mobile": "Pesquisa Mobile",
+      "Duyệt Edge 30 phút": "Navegar no Edge (30 min)",
+      "Tự chạy sau khi mở máy 5 phút": "Auto-iniciar (5 min)",
+      "Hiện trình duyệt khi chạy": "Mostrar navegador",
+      "Thời gian nghỉ Cooldown": "Tempo de pausa",
+      "Ngôn ngữ giao diện": "Idioma",
+      "Hỗ trợ 15 ngôn ngữ phổ biến": "15 idiomas populares",
+      "Dọn rác & nhẹ máy": "Limpar cache",
+      "Nhật ký hoạt động": "Registro de atividades",
+    },
+    ru: {
+      "Công cụ kiếm tiền tiêu vặt": "Инструмент Rewards",
+      "Sẵn sàng": "Готово",
+      "Đang cày điểm…": "Набор баллов…",
+      "MAX điểm hôm nay! 🎉": "Сегодняшний MAX достигнут! 🎉",
+      "ĐIỀU KHIỂN NHANH": "БЫСТРОЕ УПРАВЛЕНИЕ",
+      "Bắt đầu kiếm điểm ngay": "Запустить сейчас",
+      "Dừng lượt đang chạy": "Остановить",
+      "Đăng nhập tài khoản Microsoft": "Вход в Microsoft",
+      "Icon khay hệ thống": "Иконка в трее",
+      "TÙY CHỌN": "НАСТРОЙКИ",
+      "Tìm kiếm PC": "Поиск на ПК",
+      "Tìm kiếm Mobile": "Мобильный поиск",
+      "Duyệt Edge 30 phút": "Браузер Edge (30 мин)",
+      "Tự chạy sau khi mở máy 5 phút": "Автозапуск (через 5 мин)",
+      "Hiện trình duyệt khi chạy": "Показывать браузер",
+      "Thời gian nghỉ Cooldown": "Пауза Cooldown",
+      "Ngôn ngữ giao diện": "Язык интерфейса",
+      "Hỗ trợ 15 ngôn ngữ phổ biến": "15 популярных языков",
+      "Dọn rác & nhẹ máy": "Очистить кэш",
+      "Nhật ký hoạt động": "Журнал событий",
+    },
+    id: {
+      "Công cụ kiếm tiền tiêu vặt": "Alat Rewards",
+      "Sẵn sàng": "Siap",
+      "Đang cày điểm…": "Mengumpulkan poin…",
+      "MAX điểm hôm nay! 🎉": "Poin MAX hari ini! 🎉",
+      "ĐIỀU KHIỂN NHANH": "KONTROL CEPAT",
+      "Bắt đầu kiếm điểm ngay": "Mulai Sekarang",
+      "Dừng lượt đang chạy": "Hentikan Sesi",
+      "Đăng nhập tài khoản Microsoft": "Masuk Microsoft",
+      "Icon khay hệ thống": "Ikon System Tray",
+      "TÙY CHỌN": "OPSI",
+      "Tìm kiếm PC": "Pencarian PC",
+      "Tìm kiếm Mobile": "Pencarian Seluler",
+      "Duyệt Edge 30 phút": "Browsing Edge (30 mnt)",
+      "Tự chạy sau khi mở máy 5 phút": "Auto-jalan (5 mnt setelah boot)",
+      "Hiện trình duyệt khi chạy": "Tampilkan browser",
+      "Thời gian nghỉ Cooldown": "Waktu Cooldown",
+      "Ngôn ngữ giao diện": "Bahasa",
+      "Hỗ trợ 15 ngôn ngữ phổ biến": "15 bahasa populer",
+      "Dọn rác & nhẹ máy": "Bersihkan cache",
+      "Nhật ký hoạt động": "Log Aktivitas",
+    },
+    it: {
+      "Công cụ kiếm tiền tiêu vặt": "Strumento Rewards",
+      "Sẵn sàng": "Pronto",
+      "Đang cày điểm…": "Raccolta punti…",
+      "MAX điểm hôm nay! 🎉": "MAX raggiunto oggi! 🎉",
+      "ĐIỀU KHIỂN NHANH": "CONTROLLI RAPIDI",
+      "Bắt đầu kiếm điểm ngay": "Avvia ora",
+      "Dừng lượt đang chạy": "Ferma sessione",
+      "Đăng nhập tài khoản Microsoft": "Accedi a Microsoft",
+      "Icon khay hệ thống": "Icona barra applicazioni",
+      "TÙY CHỌN": "OPZIONI",
+      "Tìm kiếm PC": "Ricerca PC",
+      "Tìm kiếm Mobile": "Ricerca Mobile",
+      "Duyệt Edge 30 phút": "Navigazione Edge (30 min)",
+      "Tự chạy sau khi mở máy 5 phút": "Avvio automatico (5 min)",
+      "Hiện trình duyệt khi chạy": "Mostra browser",
+      "Thời gian nghỉ Cooldown": "Tempo di attesa",
+      "Ngôn ngữ giao diện": "Lingua",
+      "Hỗ trợ 15 ngôn ngữ phổ biến": "15 lingue popolari",
+      "Dọn rác & nhẹ máy": "Pulisci cache",
+      "Nhật ký hoạt động": "Registro attività",
+    },
+  };
+  let currentLang = 'vi';
+  function applyLang(lang) {
+    currentLang = lang || 'vi';
+    const dict = I18N_MAP[currentLang] || null;
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    for (const n of nodes) {
+      if (n.parentElement && (n.parentElement.tagName === 'SCRIPT' || n.parentElement.tagName === 'STYLE' || n.parentElement.tagName === 'OPTION')) continue;
+      if (n.__viOrig === undefined) {
+        const raw = n.nodeValue.trim();
+        if (!raw) continue;
+        n.__viOrig = n.nodeValue;
+        n.__viKey = raw;
+      }
+      if (!dict) {
+        n.nodeValue = n.__viOrig;
+      } else if (dict[n.__viKey]) {
+        n.nodeValue = n.__viOrig.replace(n.__viKey, dict[n.__viKey]);
+      } else {
+        n.nodeValue = n.__viOrig;
+      }
+    }
+    const titleVi = "Công cụ kiếm tiền tiêu vặt";
+    document.title = (dict && dict[titleVi]) ? dict[titleVi] : titleVi;
+    document.documentElement.lang = currentLang;
+    document.documentElement.dir = (currentLang === 'ar') ? 'rtl' : 'ltr';
+  }
+
   $('btnClean').addEventListener('click', async () => { showToast('Đang dọn rác…'); showToast((await post('/api/cleanup')).message || 'Dọn xong!'); refresh(); });
+  fetch('/api/language').then(r => r.json()).then(d => {
+    if (d && d.lang) {
+      $('langSelect').value = d.lang;
+      applyLang(d.lang);
+    }
+  }).catch(() => {});
+  $('langSelect').addEventListener('change', async (e) => {
+    const lang = e.target.value;
+    applyLang(lang);
+    const res = await post('/api/language', { lang });
+    showToast(lang === 'vi' ? 'Đã chuyển sang Tiếng Việt' : `Language: ${e.target.options[e.target.selectedIndex].text} ✨`);
+  });
   $('logToggle').addEventListener('click', () => { $('logWrap').classList.toggle('open'); $('logChev').classList.toggle('open'); });
 
-  // Wire macOS traffic-light buttons + native frameless dragging
-  $('winClose').addEventListener('click', (e) => { e.stopPropagation(); post('/api/window/close'); window.close(); });
-  $('winMin').addEventListener('click', (e) => { e.stopPropagation(); post('/api/window/minimize'); });
-  $('winMax').addEventListener('click', (e) => { e.stopPropagation(); post('/api/window/maximize'); });
+  // Wire macOS traffic-light buttons + reliable smooth dragging
+  $('winClose').addEventListener('click', (e) => {
+    e.stopPropagation();
+    document.body.style.transition = 'opacity 0.14s ease, transform 0.14s ease';
+    document.body.style.opacity = '0';
+    document.body.style.transform = 'scale(0.95)';
+    setTimeout(() => { post('/api/window/close'); window.close(); }, 130);
+  });
+  $('winMin').addEventListener('click', (e) => {
+    e.stopPropagation();
+    // Capture unwarped frame cleanly in Win32 layered Genie funnel overlay (no CSS skew before capture)
+    post('/api/window/minimize');
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      document.body.classList.remove('genie-min', 'genie-restore');
+      void document.body.offsetWidth;
+      document.body.classList.add('genie-restore');
+      setTimeout(() => document.body.classList.remove('genie-restore'), 380);
+    }
+  });
+  $('winMax').addEventListener('click', (e) => {
+    e.stopPropagation();
+    post('/api/window/maximize');
+  });
+  let dragging = false, dragStartX = 0, dragStartY = 0, dragPending = false, dragDx = 0, dragDy = 0;
   $('macBar').addEventListener('pointerdown', (e) => {
     if (e.target.closest('.tl-btn') || e.button !== 0) return;
-    post('/api/window/drag');
+    dragging = true;
+    dragStartX = e.screenX;
+    dragStartY = e.screenY;
+    $('macBar').setPointerCapture(e.pointerId);
+    post('/api/window/drag_start');
   });
+  $('macBar').addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    dragDx = Math.round(e.screenX - dragStartX);
+    dragDy = Math.round(e.screenY - dragStartY);
+    if (!dragPending) {
+      dragPending = true;
+      requestAnimationFrame(() => {
+        dragPending = false;
+        if (dragging) post('/api/window/drag_move', { dx: dragDx, dy: dragDy });
+      });
+    }
+  });
+  const endDrag = () => { dragging = false; };
+  $('macBar').addEventListener('pointerup', endDrag);
+  $('macBar').addEventListener('pointercancel', endDrag);
   $('macBar').addEventListener('dblclick', (e) => {
     if (e.target.closest('.tl-btn')) return;
     post('/api/window/maximize');
@@ -1397,6 +2372,9 @@ class Handler(BaseHTTPRequestHandler):
             }
             self._send_json(manifest)
             return
+        if path == "/api/language":
+            self._send_json({"lang": _get_saved_ui_lang()})
+            return
         if path == "/api/status":
             STATE.last_heartbeat = time.time()
             STATE.has_client = True
@@ -1454,9 +2432,15 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg = STATE.cleanup()
             self._send_json({"ok": ok, "message": msg})
             return
-        if path in ("/api/window/drag", "/api/window/minimize", "/api/window/maximize", "/api/window/close"):
+        if path == "/api/language":
+            lang = str(data.get("lang") or "vi").strip() or "vi"
+            _apply_edge_translate_prefs(lang)
+            msg = "Đã đặt Tiếng Việt (mặc định)." if lang == "vi" else f"Đã bật dịch tự động của Edge sang '{lang}'! Chuột phải → Translate nếu Edge chưa tự dịch."
+            self._send_json({"ok": True, "lang": lang, "message": msg})
+            return
+        if path in ("/api/window/drag_start", "/api/window/drag_move", "/api/window/minimize", "/api/window/maximize", "/api/window/close"):
             act = path.rsplit("/", 1)[-1]
-            ok = _win_action(act)
+            ok = _win_action(act, data)
             self._send_json({"ok": ok})
             return
         self.send_response(HTTPStatus.NOT_FOUND)
@@ -1504,13 +2488,15 @@ def main() -> None:
     edge = _find_edge_exe()
     if edge:
         UI_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+        ui_lang = _get_saved_ui_lang()
+        _apply_edge_translate_prefs(ui_lang)
         subprocess.Popen(
             [
                 edge,
                 f"--app={url}",
                 f"--user-data-dir={UI_PROFILE_DIR}",
                 "--window-size=500,840",
-                "--disable-features=msEdgeSidebarV2,Translate",
+                "--disable-features=msEdgeSidebarV2",
                 "--disable-extensions",
                 "--no-first-run",
                 "--no-default-browser-check",
