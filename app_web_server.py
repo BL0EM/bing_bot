@@ -103,13 +103,32 @@ def _find_ui_hwnd() -> int:
         return _UI_HWND
     found = [0]
 
+    _UI_TITLE_MARKERS = (
+        "Công cụ kiếm tiền tiêu vặt",
+        "Pocket Money Rewards",
+        "Rewards-Werkzeug",
+        "เครื่องมือสะสมแต้ม Rewards",
+        "お小遣いリワードツール",
+        "용돈 리워드 도구",
+        "零花钱积分工具",
+        "Outil Récompenses",
+        "Herramienta de Recompensas",
+        "रिवॉर्ड्स टूल",
+        "أداة مكافآت Bing",
+        "Ferramenta de Recompensas",
+        "Инструмент Rewards",
+        "Alat Rewards",
+        "Strumento Rewards",
+    )
+
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def _enum_cb(hwnd: int, _lp: int) -> bool:
         if not _user32.IsWindowVisible(hwnd):
             return True
         buf = ctypes.create_unicode_buffer(256)
         _user32.GetWindowTextW(hwnd, buf, 256)
-        if "Công cụ kiếm tiền tiêu vặt" in buf.value:
+        title = buf.value
+        if any(m in title for m in _UI_TITLE_MARKERS):
             cls = ctypes.create_unicode_buffer(128)
             _user32.GetClassNameW(hwnd, cls, 128)
             if "Chrome_WidgetWin" in cls.value:
@@ -214,7 +233,7 @@ def _query_taskbar_icon_center_x() -> int:
             '$bs=$tb.FindAll([System.Windows.Automation.TreeScope]::Descendants, '
             '(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button))); '
             'foreach($b in $bs){ $n=$b.Current.Name; '
-            'if($n -like "*Công cụ*" -or $n -like "*kiếm tiền*" -or $n -like "*Microsoft Edge - *running*"){ '
+            'if($n -like "*Công cụ*" -or $n -like "*Pocket Money*" -or $n -like "*Rewards*" -or $n -like "*kiếm tiền*" -or $n -like "*Microsoft Edge - *running*"){ '
             '$rc=$b.Current.BoundingRectangle; [math]::Round($rc.Left+$rc.Width/2); break } } }'
         )
         out = subprocess.check_output(
@@ -2207,6 +2226,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const nodes = [];
     while (walker.nextNode()) nodes.push(walker.currentNode);
+    let lowerDict = null;
+    if (dict) {
+      lowerDict = {};
+      for (const [k, v] of Object.entries(dict)) lowerDict[k.toLowerCase()] = v;
+    }
     for (const n of nodes) {
       if (n.parentElement && (n.parentElement.tagName === 'SCRIPT' || n.parentElement.tagName === 'STYLE' || n.parentElement.tagName === 'OPTION')) continue;
       if (n.__viOrig === undefined) {
@@ -2219,6 +2243,15 @@ HTML_PAGE = r"""<!DOCTYPE html>
         n.nodeValue = n.__viOrig;
       } else if (dict[n.__viKey]) {
         n.nodeValue = n.__viOrig.replace(n.__viKey, dict[n.__viKey]);
+      } else if (lowerDict) {
+        const cleanKey = n.__viKey.replace(/^[^\p{L}\p{N}]+/u, '').trim();
+        if (lowerDict[n.__viKey.toLowerCase()]) {
+          n.nodeValue = n.__viOrig.replace(n.__viKey, lowerDict[n.__viKey.toLowerCase()]);
+        } else if (cleanKey && lowerDict[cleanKey.toLowerCase()]) {
+          n.nodeValue = n.__viOrig.replace(cleanKey, lowerDict[cleanKey.toLowerCase()]);
+        } else {
+          n.nodeValue = n.__viOrig;
+        }
       } else {
         n.nodeValue = n.__viOrig;
       }
