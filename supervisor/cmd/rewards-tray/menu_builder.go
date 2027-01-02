@@ -572,10 +572,10 @@ func (app *trayApp) showContextMenu(triggerMsg string) {
 		iconRectCopy := ir
 		iconRectPtr = &iconRectCopy
 	}
-	items := app.buildTrayMenuItemsWithOptions(true)
+	items := translateMenuItems(app.buildTrayMenuItemsWithOptions(true), readTrayUILang(app.rootDir))
 	ShowDarkPopupMenu(app.hwnd, pt.x, pt.y, items, DarkPopupOptions{
 		TriggerMsg:   triggerMsg,
-		RebuildItems: func() []DarkMenuItem { return app.buildTrayMenuItemsWithOptions(false) },
+		RebuildItems: func() []DarkMenuItem { return translateMenuItems(app.buildTrayMenuItemsWithOptions(false), readTrayUILang(app.rootDir)) },
 		ResolveIcon:  app.icons.ResolveByState,
 		IconRect:     iconRectPtr,
 		FromTray:     true,

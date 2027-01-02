@@ -237,7 +237,7 @@ def _get_saved_ui_lang() -> str:
         val = f.read_text(encoding="utf-8").strip()
         if val:
             return val
-    return "vi"
+    return "en"
 
 
 def _apply_edge_translate_prefs(lang_code: str) -> None:
@@ -2200,7 +2200,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       "Nhật ký hoạt động": "Registro attività",
     },
   };
-  let currentLang = 'vi';
+  let currentLang = 'en';
   function applyLang(lang) {
     currentLang = lang || 'vi';
     const dict = I18N_MAP[currentLang] || null;
@@ -2230,6 +2230,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
 
   $('btnClean').addEventListener('click', async () => { showToast('Đang dọn rác…'); showToast((await post('/api/cleanup')).message || 'Dọn xong!'); refresh(); });
+  $('langSelect').value = 'en';
+  applyLang('en');
   fetch('/api/language').then(r => r.json()).then(d => {
     if (d && d.lang) {
       $('langSelect').value = d.lang;
