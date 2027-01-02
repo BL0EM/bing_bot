@@ -364,6 +364,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
     padding: 0;
     -webkit-font-smoothing: antialiased;
     user-select: none;
+    cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M5 4 L21 13.5 L13.8 15.6 L11.2 23 Z' fill='%23ffd166' stroke='%232b2d42' stroke-width='2.6' stroke-linejoin='round' stroke-linecap='round'/%3E%3Ccircle cx='18.5' cy='21' r='3' fill='%2306d6a0' stroke='%232b2d42' stroke-width='1.8'/%3E%3C/svg%3E") 5 4, auto;
+  }
+
+  button, a, label, .switch, .slider, .step-btn, .log-toggle, input[type="checkbox"] {
+    cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M5 4 L21 13.5 L13.8 15.6 L11.2 23 Z' fill='%2306d6a0' stroke='%232b2d42' stroke-width='2.6' stroke-linejoin='round' stroke-linecap='round'/%3E%3Ccircle cx='20' cy='7' r='3' fill='%23ffd166' stroke='%232b2d42' stroke-width='1.8'/%3E%3C/svg%3E") 5 4, pointer !important;
   }
 
   body {
@@ -930,6 +935,22 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div id="toast" class="toast"></div>
 
 <script>
+  // Block F12, DevTools shortcuts, View Source, Save, and right-click context menu
+  document.addEventListener('contextmenu', (e) => e.preventDefault());
+  document.addEventListener('dragstart', (e) => e.preventDefault());
+  document.addEventListener('keydown', (e) => {
+    const k = (e.key || '').toLowerCase();
+    if (
+      e.key === 'F12' ||
+      (e.ctrlKey && e.shiftKey && (k === 'i' || k === 'j' || k === 'c' || k === 'k')) ||
+      (e.ctrlKey && (k === 'u' || k === 's' || k === 'p'))
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      return false;
+    }
+  }, true);
+
   // Damped spring physics for bouncy sliding cartoon pill
   function attachLiquidCapsule(container) {
     const pill = container.querySelector('.liquid-pill');
@@ -1238,6 +1259,8 @@ def main() -> None:
                 f"--app={url}",
                 "--window-size=530,780",
                 "--disable-features=msEdgeSidebarV2",
+                "--disable-extensions",
+                "--no-default-browser-check",
             ],
             cwd=str(ROOT_DIR),
         )

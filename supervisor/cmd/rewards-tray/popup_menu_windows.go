@@ -747,8 +747,8 @@ func (s *popupSession) paintHeaderCard(surf *bgraSurface, lvl *popupLevel, rc Re
 		Bottom: rc.Bottom - scalePx(4, dpi),
 	}
 	radius := float64(scalePx(8, dpi))
-	surf.fillRoundedRect(card, radius, 255, 255, 255, uint8(math.Round(14*alphaScale)))
-	surf.drawRoundedRectBorder(card, radius, 1.0, 255, 255, 255, uint8(math.Round(31*alphaScale)))
+	surf.fillRoundedRect(card, radius, 255, 255, 255, uint8(math.Round(240*alphaScale)))
+	surf.drawRoundedRectBorder(card, radius, 2.0, 0x2B, 0x2D, 0x42, uint8(math.Round(255*alphaScale)))
 
 	innerPad := scalePx(10, dpi)
 	logoSz := scalePx(22, dpi)
@@ -776,9 +776,9 @@ func (s *popupSession) paintHeaderCard(surf *bgraSurface, lvl *popupLevel, rc Re
 		Right:  card.Right - innerPad,
 		Bottom: card.Top + innerPad + (logoSz-pillH)/2 + pillH,
 	}
-	surf.fillRoundedRect(pillRc, float64(pillH)*0.5, 52, 211, 153, uint8(math.Round(41*alphaScale)))
-	surf.drawRoundedRectBorder(pillRc, float64(pillH)*0.5, 1.0, 52, 211, 153, uint8(math.Round(87*alphaScale)))
-	drawCrispTextBGRA(surf, s.textCache, s.fontSmall, smallPx, fwSemiBold, ptsText, pillRc, dtCenter|dtVCenter, 0x86, 0xEF, 0xAC, uint8(math.Round(255*alphaScale)))
+	surf.fillRoundedRect(pillRc, float64(pillH)*0.5, 0x06, 0xD6, 0xA0, uint8(math.Round(255*alphaScale)))
+	surf.drawRoundedRectBorder(pillRc, float64(pillH)*0.5, 1.5, 0x2B, 0x2D, 0x42, uint8(math.Round(255*alphaScale)))
+	drawCrispTextBGRA(surf, s.textCache, s.fontSmall, smallPx, fwSemiBold, ptsText, pillRc, dtCenter|dtVCenter, 0x2B, 0x2D, 0x42, uint8(math.Round(255*alphaScale)))
 
 	titleRc := RectI{
 		Left:   logoX + logoSz + scalePx(9, dpi),
@@ -786,7 +786,7 @@ func (s *popupSession) paintHeaderCard(surf *bgraSurface, lvl *popupLevel, rc Re
 		Right:  pillRc.Left - scalePx(8, dpi),
 		Bottom: card.Top + innerPad + logoSz + scalePx(1, dpi),
 	}
-	drawCrispTextBGRA(surf, s.textCache, s.fontDisplay, dispPx, fwSemiBold, hd.StatusLabel, titleRc, dtLeft|dtVCenter, 0xF5, 0xF7, 0xFA, uint8(math.Round(255*alphaScale)))
+	drawCrispTextBGRA(surf, s.textCache, s.fontDisplay, dispPx, fwSemiBold, hd.StatusLabel, titleRc, dtLeft|dtVCenter, 0x2B, 0x2D, 0x42, uint8(math.Round(255*alphaScale)))
 
 	// Row 2: 3 micro progress bars (PC, Mob, Edge) + 2 micro status chips (VS, App)
 	row2Top := card.Top + innerPad + logoSz + scalePx(10, dpi)
@@ -811,13 +811,13 @@ func (s *popupSession) paintHeaderCard(surf *bgraSurface, lvl *popupLevel, rc Re
 	drawMicroChip := func(crc RectI, text string, done bool) {
 		r := float64(crc.Bottom-crc.Top) * 0.5
 		if done {
-			surf.fillRoundedRect(crc, r, 52, 211, 153, uint8(math.Round(38*alphaScale)))
-			surf.drawRoundedRectBorder(crc, r, 1.0, 52, 211, 153, uint8(math.Round(80*alphaScale)))
-			drawCrispTextBGRA(surf, s.textCache, s.fontSmall, microPx, fwSemiBold, text, crc, dtCenter|dtVCenter, 0x86, 0xEF, 0xAC, uint8(math.Round(250*alphaScale)))
+			surf.fillRoundedRect(crc, r, 0x06, 0xD6, 0xA0, uint8(math.Round(245*alphaScale)))
+			surf.drawRoundedRectBorder(crc, r, 1.5, 0x2B, 0x2D, 0x42, uint8(math.Round(255*alphaScale)))
+			drawCrispTextBGRA(surf, s.textCache, s.fontSmall, microPx, fwSemiBold, text, crc, dtCenter|dtVCenter, 0x2B, 0x2D, 0x42, uint8(math.Round(255*alphaScale)))
 		} else {
-			surf.fillRoundedRect(crc, r, 255, 255, 255, uint8(math.Round(18*alphaScale)))
-			surf.drawRoundedRectBorder(crc, r, 1.0, 255, 255, 255, uint8(math.Round(34*alphaScale)))
-			drawCrispTextBGRA(surf, s.textCache, s.fontSmall, microPx, fwMedium, text, crc, dtCenter|dtVCenter, 0xA3, 0xAC, 0xB9, uint8(math.Round(235*alphaScale)))
+			surf.fillRoundedRect(crc, r, 0xF1, 0xF5, 0xF9, uint8(math.Round(235*alphaScale)))
+			surf.drawRoundedRectBorder(crc, r, 1.5, 0x2B, 0x2D, 0x42, uint8(math.Round(200*alphaScale)))
+			drawCrispTextBGRA(surf, s.textCache, s.fontSmall, microPx, fwMedium, text, crc, dtCenter|dtVCenter, 0x47, 0x55, 0x69, uint8(math.Round(245*alphaScale)))
 		}
 	}
 	drawMicroChip(vsRc, vsText, hd.VSDone)
@@ -853,7 +853,7 @@ func (s *popupSession) paintHeaderCard(surf *bgraSurface, lvl *popupLevel, rc Re
 			pct = float64(b.cur) / float64(b.max)
 		}
 		lblRc := RectI{Left: bx, Top: row2Top - scalePx(1, dpi), Right: bx + barW, Bottom: row2Top + scalePx(13, dpi)}
-		drawCrispTextBGRA(surf, s.textCache, s.fontSmall, microPx, fwNormal, b.lbl, lblRc, dtLeft|dtVCenter, 0xC8, 0xCF, 0xDA, uint8(math.Round(240*alphaScale)))
+		drawCrispTextBGRA(surf, s.textCache, s.fontSmall, microPx, fwNormal, b.lbl, lblRc, dtLeft|dtVCenter, 0x47, 0x55, 0x69, uint8(math.Round(250*alphaScale)))
 		trackRc := RectI{Left: bx, Top: row2Top + scalePx(16, dpi), Right: bx + barW, Bottom: row2Top + scalePx(16, dpi) + barH}
 		surf.fillProgressBar(trackRc, pct)
 		bx += barW + barGap
@@ -885,14 +885,14 @@ func (s *popupSession) paintLevel(lvl *popupLevel) {
 		alphaScale = 0.25 + 0.75*e
 	}
 
-	// Translucent dark frosted glass tint (#242830 @ ~180 -> #181A20 @ ~196)
-	topA := uint8(math.Round(180.0 * alphaScale))
-	botA := uint8(math.Round(196.0 * alphaScale))
-	surf.fillGlassBackground(0x24, 0x28, 0x30, topA, 0x18, 0x1A, 0x20, botA)
+	// Cartoon Material 3 pastel cream -> soft sky frosted background (#FFFDF4 -> #E6F8FF)
+	topA := uint8(math.Round(238.0 * alphaScale))
+	botA := uint8(math.Round(245.0 * alphaScale))
+	surf.fillGlassBackground(0xFF, 0xFD, 0xF4, topA, 0xE6, 0xF8, 0xFF, botA)
 
-	// 1px specular outer glass border fading vertically
-	outerR := float64(scalePx(8, dpi))
-	surf.drawSpecularOuterBorder(outerR, uint8(math.Round(51*alphaScale)), uint8(math.Round(18*alphaScale)))
+	// Crisp comic ink outer border (#2B2D42)
+	outerR := float64(scalePx(12, dpi))
+	surf.drawRoundedRectBorder(RectI{Left: 0, Top: 0, Right: w, Bottom: h}, outerR, 2.0, 0x2B, 0x2D, 0x42, uint8(math.Round(240*alphaScale)))
 
 	pillInset := scalePx(5, dpi)
 	pillRadius := float64(scalePx(7, dpi))
@@ -931,21 +931,21 @@ func (s *popupSession) paintLevel(lvl *popupLevel) {
 					surf.blitSpritePremul(sp, logoX, logoY, alphaScale)
 				}
 				titleRc := RectI{Left: scalePx(40, dpi), Top: rc.Top + scalePx(6, dpi), Right: w - scalePx(12, dpi), Bottom: rc.Top + scalePx(26, dpi)}
-				drawCrispTextBGRA(surf, s.textCache, s.fontDisplay, dispPx, fwSemiBold, it.Label, titleRc, dtLeft|dtVCenter, 0xF5, 0xF7, 0xFA, uint8(math.Round(255*alphaScale)))
+				drawCrispTextBGRA(surf, s.textCache, s.fontDisplay, dispPx, fwSemiBold, it.Label, titleRc, dtLeft|dtVCenter, 0x2B, 0x2D, 0x42, uint8(math.Round(255*alphaScale)))
 				if it.Subtitle != "" {
 					subRc := RectI{Left: scalePx(40, dpi), Top: rc.Top + scalePx(26, dpi), Right: w - scalePx(12, dpi), Bottom: rc.Bottom - scalePx(4, dpi)}
-					drawCrispTextBGRA(surf, s.textCache, s.fontSmall, smallPx, fwNormal, it.Subtitle, subRc, dtLeft|dtVCenter, 0xA3, 0xAC, 0xB9, uint8(math.Round(235*alphaScale)))
+					drawCrispTextBGRA(surf, s.textCache, s.fontSmall, smallPx, fwNormal, it.Subtitle, subRc, dtLeft|dtVCenter, 0x64, 0x74, 0x8B, uint8(math.Round(245*alphaScale)))
 				}
 			}
 			continue
 		}
 
-		// Checkmark (emerald tint when enabled/checked)
+		// Checkmark (cartoon mint #059669 when enabled/checked)
 		if it.Checked {
-			chkR, chkG, chkB := uint8(0x6E), uint8(0xE7), uint8(0xB7)
+			chkR, chkG, chkB := uint8(0x05), uint8(0x96), uint8(0x69)
 			chkA := uint8(math.Round(255 * alphaScale))
 			if it.Disabled {
-				chkR, chkG, chkB = 0x6B, 0x72, 0x80
+				chkR, chkG, chkB = 0x94, 0xA3, 0xB8
 			}
 			chkSz := scalePx(13, dpi)
 			chkX := (lvl.checkColW-chkSz)/2 + scalePx(3, dpi)
@@ -953,14 +953,14 @@ func (s *popupSession) paintLevel(lvl *popupLevel) {
 			surf.drawCheckmarkAA(chkX, chkY, chkSz, chkR, chkG, chkB, chkA)
 		}
 
-		// Submenu chevron (subtle cyan #38BDF8 accent while its submenu is open — no ghost box)
+		// Submenu chevron (dark ink, sky accent while open)
 		if len(it.Submenu) > 0 {
-			cr, cg, cb := uint8(0xA3), uint8(0xAC), uint8(0xB9)
+			cr, cg, cb := uint8(0x47), uint8(0x55), uint8(0x69)
 			ca := uint8(math.Round(240 * alphaScale))
 			if it.Disabled {
-				cr, cg, cb = 0x6B, 0x72, 0x80
+				cr, cg, cb = 0x94, 0xA3, 0xB8
 			} else if i == lvl.openSubIdx {
-				cr, cg, cb = 0x38, 0xBD, 0xF8
+				cr, cg, cb = 0x02, 0x84, 0xC7
 				ca = uint8(math.Round(255 * alphaScale))
 			}
 			chevSz := scalePx(11, dpi)
@@ -969,15 +969,15 @@ func (s *popupSession) paintLevel(lvl *popupLevel) {
 			surf.drawChevronRightAA(chevX, chevY, chevSz, cr, cg, cb, ca)
 		}
 
-		// Text colors (#F5F7FA primary, #A3ACB9 hint, #6B7280 disabled, soft red on danger hover)
-		lr, lg, lb := uint8(0xF5), uint8(0xF7), uint8(0xFA)
-		hr, hg, hb := uint8(0xA3), uint8(0xAC), uint8(0xB9)
+		// Cartoon Material 3 text colors (#2B2D42 primary, #64748B hint, #94A3B8 disabled, coral red on danger hover)
+		lr, lg, lb := uint8(0x2B), uint8(0x2D), uint8(0x42)
+		hr, hg, hb := uint8(0x64), uint8(0x74), uint8(0x8B)
 		if it.Danger && i == lvl.hoverIdx && !it.Disabled {
-			lr, lg, lb = 0xFC, 0xA5, 0xA5
+			lr, lg, lb = 0xDC, 0x26, 0x26
 		}
 		if it.Disabled {
-			lr, lg, lb = 0x6B, 0x72, 0x80
-			hr, hg, hb = 0x6B, 0x72, 0x80
+			lr, lg, lb = 0x94, 0xA3, 0xB8
+			hr, hg, hb = 0x94, 0xA3, 0xB8
 		}
 
 		rightLimit := w - lvl.chevronColW - scalePx(6, dpi)
